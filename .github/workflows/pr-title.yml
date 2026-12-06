@@ -4,8 +4,15 @@ name: PR title
 # title becomes the commit subject on `main` — this guards the visible history.
 # (Feature-branch commits are squashed away, so linting individual commit
 # messages would add little; the PR title is the lever that matters here.)
+#
+# `pull_request`, not `pull_request_target` (#1096). Since 2026-12-02 GitHub
+# blocks `pull_request_target` by default on public repositories, and every run
+# here ended in `startup_failure` with no jobs. This job reads only the event
+# payload, so it needs nothing `pull_request_target` gave it. A fork PR could
+# now edit this file to pass, which is acceptable for an advisory check that is
+# not required for merging.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
