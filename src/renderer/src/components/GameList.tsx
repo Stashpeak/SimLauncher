@@ -52,7 +52,6 @@ export function GameList({
   // discard effect inside the collapsing row (#453).
   const [activeEditorKey, setActiveEditorKey] = useState<string | null>(null)
   const [appIconCache, setAppIconCache] = useState<Record<string, string>>({})
-  const [gamePaths, setGamePaths] = useState<Record<string, string>>({})
   const [focusActiveTitle, setFocusActiveTitle] = useState(true)
   const { announce } = useNotify()
   const { runningApps, runningStatus, closableGameKeys, refreshRunningState } =
@@ -63,15 +62,15 @@ export function GameList({
   // partial failures (a companion app started while the game exe failed), and
   // runningStatus[key] is an aggregate that's true for any app under the key
   // (companions included), so it would still fire there after the user already
-  // heard the assertive error. Match a running app against the configured game
-  // path instead (same game-vs-companion split used for the running strip), so a
+  // heard the assertive error. Ask whether an entry with the game role is up
+  // instead (the same game-vs-companion split the running strip uses), so a
   // failed game launch stays silent. useLaunchBlock always invokes the latest
   // callback, so this reads the freshest snapshot (the 10s cooldown is the window
   // for process detection to catch up). Name comes from the static GAMES config
   // so the timer closure can't go stale.
   const { launchingGameKey, handleLaunchStart, handleLaunchEnd } = useLaunchBlock({
     onLaunchSettled: (gameKey) => {
-      if (!isGameExeRunning(runningApps, gameKey, gamePaths[gameKey])) return
+      if (!isGameExeRunning(runningApps, gameKey)) return
       const name = GAMES.find((game) => game.key === gameKey)?.name
       if (name) announce(`${name} is now running`)
     }
@@ -144,7 +143,6 @@ export function GameList({
       const settings = await getSettings()
       if (!alive.current) return
 
-      setGamePaths(settings.gamePaths)
       setFocusActiveTitle(settings.focusActiveTitle !== false)
       // Keep the previous configuredGames array reference when the game SET is
       // unchanged. Every Settings save sends the full settings object, so
@@ -282,21 +280,20 @@ export function GameList({
           return runningSort || firstEntry.index - secondEntry.index
         })
         .map(({ game }) => {
-          const gamePathLower = gamePaths[game.key] ? normalizePath(gamePaths[game.key]) : undefined
           // The green dot means the game's own exe is running — NOT the
           // runningStatus[key] aggregate, which is also true when only a
           // companion (e.g. SimHub) is up (#587). See findGameExeRunningApp.
           // Resolve the actual matching entry (not just the boolean) so a stuck
           // mismatch-warning dot can carry its warning + dismiss path to the
           // icon's right-click Dismiss menu (#737).
-          const gameRunningApp = findGameExeRunningApp(runningApps, game.key, gamePaths[game.key])
+          const gameRunningApp = findGameExeRunningApp(runningApps, game.key)
           const gameExeRunning = !!gameRunningApp
-          // Exclude the game's own executable so it doesn't appear as a
-          // companion app in the running strip — the dot above already
-          // represents the game itself.
-          const appsForGame = runningApps.filter(
-            (a) => a.gameKey === game.key && normalizePath(a.path) !== gamePathLower
-          )
+          // The strip is companions only. The game in any of its forms, what
+          // was launched as the game or a secondary executable, is the dot
+          // above, so it is filtered by role rather than by comparing paths
+          // against the configured game path, which missed a repointed path
+          // (#874) and every secondary (#946).
+          const appsForGame = runningApps.filter((a) => a.gameKey === game.key && a.role !== 'game')
           const runningAppIcons = appsForGame.map((a) => ({
             // Bundled-first (#727): a built-in's curated icon is preferred
             // over its shell-extracted exe icon — for a built-in slot the app

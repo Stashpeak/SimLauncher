@@ -1,14 +1,20 @@
 /**
- * The row derived its Close Apps affordance from the strip's icon COUNT, never
- * from whether any of those icons could be closed (#947). A name-scoped
- * secondary is surfaced by the poll but refused as a Close Apps target by
- * `getProfileCompanionTargets` (#929), so a row whose only running entry was
- * one offered a red Close Apps that closed nothing.
+ * The row derives its Close Apps affordance from the strip's icon count, so the
+ * strip must only ever hold entries Close Apps would close. A secondary named
+ * off Task Manager used to sit in the strip while `getProfileCompanionTargets`
+ * refused it (#929), and the row offered a red Close Apps that closed nothing
+ * (#947).
  *
  * The damage is not the dead button. `canKill` REPLACES the primary action
  * rather than adding a control (`GameRowActions.tsx`), so the row also lost its
  * Launch button, which is exactly the state the comment there says must never
  * be reached (#673).
+ *
+ * Since #932/#946 main files every secondary under the game role and GameList
+ * keeps the game out of the strip, so that case can no longer reach this
+ * component; gameListGameRole.test.tsx pins it there. What stays here is the
+ * row's own half: a companion in the strip offers Close Apps, including a
+ * curated target whose close failed, and an empty strip offers Launch.
  *
  * Asserted on the primary button's accessible name, because that is the one
  * thing that says which of the two actions the row is actually offering.
@@ -46,12 +52,9 @@ vi.mock('../../src/renderer/src/components/Notify', () => ({
   NotifyProvider: ({ children }: { children: React.ReactNode }) => children
 }))
 
-// The name-scoped entry below is in the strip only because the profile lists it
-// under "Secondary executables to watch", so the fixture profile does too. That
-// list, not the entry's shape, is what makes it a game rather than a target.
 const PROFILE_SET = {
   activeProfileId: 'default',
-  profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: ['AC2-Win64-Shipping.exe'] }]
+  profiles: [{ id: 'default', name: 'Default' }]
 }
 
 vi.mock('../../src/renderer/src/hooks/useGameProfile', () => ({
@@ -93,16 +96,6 @@ import type { RunningAppIcon } from '../../src/renderer/src/components/game-list
 import type { Game } from '../../src/renderer/src/lib/config'
 
 const GAME: Game = { key: 'ac', name: 'Assetto Corsa', icon: 'assets/ac.png' }
-
-// The #947 fixture: the phantom-exit warning asks for the child process NAME
-// off Task Manager, so this is the shape the app's own instruction produces.
-const NAME_SCOPED: RunningAppIcon = {
-  icon: null,
-  name: 'AC2-Win64-Shipping.exe',
-  path: 'AC2-Win64-Shipping.exe',
-  gameKey: 'ac',
-  tracked: true
-}
 
 const PATH_SCOPED: RunningAppIcon = {
   icon: 'assets/simhub.png',
@@ -177,16 +170,7 @@ afterEach(async () => {
   container?.remove()
 })
 
-describe('the row offers Close Apps only for entries it could close (#947)', () => {
-  test('a name-scoped entry alone leaves the row on Launch, not Close Apps', async () => {
-    await renderRow([NAME_SCOPED])
-
-    // The load-bearing assertion. Before the fix `canKill` was
-    // `runningAppIcons.length > 0`, so this read "Close companion apps for
-    // Assetto Corsa" and the row had no way to launch the game at all.
-    expect(primaryButtonLabel()).toBe('Launch Assetto Corsa: Default profile')
-  })
-
+describe('the row offers Close Apps for the companions in its strip (#947)', () => {
   // Codex P2 on #950. Not every bare name in the strip is a name-scoped
   // secondary: a curated `/IM` target that failed to close is published under
   // its image name, and Close Apps still targets it. That failure is visible
@@ -198,25 +182,11 @@ describe('the row offers Close Apps only for entries it could close (#947)', () 
     expect(primaryButtonLabel()).toBe('Close companion apps for Assetto Corsa')
   })
 
-  test('a curated failure next to a name-scoped entry still offers Close Apps', async () => {
-    await renderRow([NAME_SCOPED, UNCLOSED_CURATED])
-
-    expect(primaryButtonLabel()).toBe('Close companion apps for Assetto Corsa')
-  })
-
   test('a path-scoped companion still offers Close Apps', async () => {
     await renderRow([PATH_SCOPED])
 
     // Guards the fix against being widened into hiding real companions. Green
     // before and after; it is a lock, not a red.
-    expect(primaryButtonLabel()).toBe('Close companion apps for Assetto Corsa')
-  })
-
-  test('one closable companion is enough, even next to a name-scoped entry', async () => {
-    await renderRow([NAME_SCOPED, PATH_SCOPED])
-
-    // `some`, not `every`: a session with the game tracked by name AND real
-    // companions running must still offer the close.
     expect(primaryButtonLabel()).toBe('Close companion apps for Assetto Corsa')
   })
 

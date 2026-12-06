@@ -148,7 +148,7 @@ describe('GameList shell-icon fetch skip for bundled-covered paths (#727)', () =
         appPaths: { crewchief: CREWCHIEF_PATH },
         utilityIcons: { crewchief: 'data:image/png;base64,BUNDLED' }
       }),
-      [{ path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing' }]
+      [{ path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing', role: 'companion' }]
     )
 
     expect(getFileIconMock).not.toHaveBeenCalled()
@@ -161,8 +161,8 @@ describe('GameList shell-icon fetch skip for bundled-covered paths (#727)', () =
         utilityIcons: { crewchief: 'data:image/png;base64,BUNDLED' }
       }),
       [
-        { path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing' },
-        { path: CUSTOM_PATH, name: 'overlay.exe', gameKey: 'iracing' }
+        { path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing', role: 'companion' },
+        { path: CUSTOM_PATH, name: 'overlay.exe', gameKey: 'iracing', role: 'companion' }
       ]
     )
 
@@ -185,7 +185,8 @@ describe('GameList shell-icon fetch skip for bundled-covered paths (#727)', () =
         {
           path: 'c:\\apps\\crewchief\\crewchiefv4.exe',
           name: 'CrewChiefV4.exe',
-          gameKey: 'iracing'
+          gameKey: 'iracing',
+          role: 'companion'
         }
       ]
     )
@@ -206,7 +207,7 @@ describe('GameList shell-icon fetch skip for bundled-covered paths (#727)', () =
         appPaths: { crewchief: CREWCHIEF_PATH },
         utilityIcons: {} // async load has not completed yet
       }),
-      [{ path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing' }]
+      [{ path: CREWCHIEF_PATH, name: 'CrewChiefV4.exe', gameKey: 'iracing', role: 'companion' }]
     )
 
     expect(getFileIconMock).not.toHaveBeenCalled()
