@@ -26,6 +26,7 @@ import {
   store
 } from '../store'
 import { isRecord, isValidExePath } from '../utils'
+import { buildImportPreviewSummary } from './importPreview'
 import {
   abortActiveLaunches,
   cancelPendingElevatedHandoffs,
@@ -46,22 +47,6 @@ const IMPORT_PREVIEW_TOKEN_BYTES = 24
 // after expiry the sanitised config is discarded and re-reading from disk is
 // required, preventing stale or swapped files from being silently applied.
 const IMPORT_PREVIEW_TTL_MS = 5 * 60 * 1000
-
-interface ConfigImportPreviewEntry {
-  key: string
-  path?: string
-  args?: string
-}
-
-interface ConfigImportPreviewSummary {
-  changedKeys: string[]
-  gamePaths: ConfigImportPreviewEntry[]
-  appPaths: ConfigImportPreviewEntry[]
-  trackedProcessPaths: ConfigImportPreviewEntry[]
-  customAppArgs: ConfigImportPreviewEntry[]
-  droppedCount: number
-  warnings: string[]
-}
 
 // Module-level singleton: only one import can be in-flight at a time.
 // Starting a new preview (preview-import-config) always clears any previous
@@ -113,104 +98,6 @@ function reportStrandedConsentPrompts(count: number): void {
 
 function clearPendingImport() {
   pendingImport = null
-}
-
-function countImportedPreviewItems(config: Record<string, unknown>) {
-  let count = 0
-  const countRecordItems = (value: unknown) => {
-    if (isRecord(value)) count += Object.keys(value).length
-  }
-
-  countRecordItems(config.gamePaths)
-  countRecordItems(config.appPaths)
-  countRecordItems(config.appArgs)
-
-  if (isRecord(config.profiles)) {
-    Object.values(config.profiles).forEach((profileEntry) => {
-      if (!isRecord(profileEntry)) return
-
-      if (Array.isArray(profileEntry.trackedProcessPaths)) {
-        count += profileEntry.trackedProcessPaths.length
-      }
-
-      if (Array.isArray(profileEntry.profiles)) {
-        profileEntry.profiles.forEach((profile) => {
-          if (isRecord(profile) && Array.isArray(profile.trackedProcessPaths)) {
-            count += profile.trackedProcessPaths.length
-          }
-        })
-      }
-    })
-  }
-
-  return count
-}
-
-function collectTrackedProcessPathPreviews(profiles: unknown): ConfigImportPreviewEntry[] {
-  if (!isRecord(profiles)) return []
-
-  const entries: ConfigImportPreviewEntry[] = []
-  Object.entries(profiles).forEach(([gameKey, profileEntry]) => {
-    if (!isRecord(profileEntry)) return
-
-    const addPaths = (paths: unknown, suffix = '') => {
-      if (!Array.isArray(paths)) return
-      paths.forEach((path) => {
-        if (typeof path === 'string') entries.push({ key: `${gameKey}${suffix}`, path })
-      })
-    }
-
-    addPaths(profileEntry.trackedProcessPaths)
-
-    if (Array.isArray(profileEntry.profiles)) {
-      profileEntry.profiles.forEach((profile) => {
-        if (!isRecord(profile)) return
-        const profileName = typeof profile.name === 'string' ? `/${profile.name}` : ''
-        addPaths(profile.trackedProcessPaths, profileName)
-      })
-    }
-  })
-
-  return entries
-}
-
-export function buildImportPreviewSummary(
-  rawConfig: Record<string, unknown>,
-  supportedConfig: Record<string, unknown>
-): ConfigImportPreviewSummary {
-  const gamePaths = isRecord(supportedConfig.gamePaths)
-    ? Object.entries(supportedConfig.gamePaths).flatMap(([key, path]) =>
-        typeof path === 'string' ? [{ key, path }] : []
-      )
-    : []
-  const appPaths = isRecord(supportedConfig.appPaths)
-    ? Object.entries(supportedConfig.appPaths).flatMap(([key, path]) =>
-        typeof path === 'string' ? [{ key, path }] : []
-      )
-    : []
-  const customAppArgs = isRecord(supportedConfig.appArgs)
-    ? Object.entries(supportedConfig.appArgs).flatMap(([key, args]) =>
-        typeof args === 'string' ? [{ key, args }] : []
-      )
-    : []
-  const trackedProcessPaths = collectTrackedProcessPathPreviews(supportedConfig.profiles)
-  const previewItemCount =
-    gamePaths.length + appPaths.length + customAppArgs.length + trackedProcessPaths.length
-  const droppedCount = Math.max(0, countImportedPreviewItems(rawConfig) - previewItemCount)
-  const warnings =
-    droppedCount > 0
-      ? [`${droppedCount} unsupported or invalid path/argument entries were dropped.`]
-      : []
-
-  return {
-    changedKeys: Object.keys(supportedConfig).sort(),
-    gamePaths,
-    appPaths,
-    trackedProcessPaths,
-    customAppArgs,
-    droppedCount,
-    warnings
-  }
 }
 
 async function readAndSanitizeConfig(filePath: string) {

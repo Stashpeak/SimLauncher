@@ -108,6 +108,11 @@ function GamePathSetting({ game, isLast }: { game: Game; isLast: boolean }): Rea
 export function GamesSection(): ReactNode {
   return (
     <>
+      {/* This is where people look first for a game's flags. They live on the
+          profile instead, so a VR flag stays out of a monitor profile (#861). */}
+      <p className="settings-sublabel border-b border-(--header-glass-border) px-5 py-3">
+        Launch arguments for a game are set per profile, in its profile editor.
+      </p>
       {GAMES.map((game, index) => (
         <GamePathSetting key={game.key} game={game} isLast={index === GAMES.length - 1} />
       ))}

@@ -1,4 +1,5 @@
 import { BUILT_IN_UTILITY_KEYS } from '../shared/domain/registries'
+import { getEffectiveGameArgs } from '../shared/launchArgs'
 import {
   isProfileUtility as isStoredProfileUtility,
   isProfileSet as isStoredProfileSet
@@ -163,9 +164,12 @@ function buildProfileLaunchEntries(gameKey: string, profile: StoredNamedProfile)
   const gamePaths = getStoredStringRecord('gamePaths')
   const customSlots = store.get('customSlots')
   const entries: ProfileLaunchEntry[] = []
-  const gameEntry =
+  // The game's arguments come from THIS profile, so a switch or a named
+  // launch uses the profile it names, not the stored active one (#861).
+  const gameArgs = getEffectiveGameArgs(profile)
+  const gameEntry: ProfileLaunchEntry | undefined =
     profile.launchAutomatically !== false && gamePaths[gameKey]
-      ? { key: gameKey, path: gamePaths[gameKey] }
+      ? { key: gameKey, path: gamePaths[gameKey], ...(gameArgs ? { args: gameArgs } : {}) }
       : undefined
 
   if (gameEntry && getGamePosition(profile) === 'first') {
@@ -193,6 +197,11 @@ export function buildActiveProfileLaunchEntries(gameKey: string): ProfileLaunchE
  * Lives here rather than in `ipc/launch.ts` because more than one caller has to
  * agree on it, and agreeing by having copied the same expression is how they
  * stop agreeing (Codex P1 on #782).
+ *
+ * The game's `args` are deliberately NOT part of it (#861). The id answers
+ * "is this the same thing to launch?" for a profile switch, and two profiles
+ * of one game launch the same game whatever flags they give it; a switch never
+ * restarts the game anyway, so a difference in arguments has nothing to act on.
  */
 export function getProfileLaunchEntryId(entry: ProfileLaunchEntry): string {
   return `${entry.key} ${normalizePathForComparison(entry.path)}`

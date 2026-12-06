@@ -29,7 +29,7 @@ export type WritableSettings = Settings
 
 export type DroppedSettingsRecordField = 'gamePaths' | 'appPaths' | 'appNames' | 'appArgs'
 
-export type DroppedSettingsReason = 'not-an-exe' | 'too-long'
+export type DroppedSettingsReason = 'not-an-exe' | 'too-long' | 'invalid-character'
 
 export interface DroppedSettingsEntry {
   field: DroppedSettingsRecordField
@@ -211,6 +211,7 @@ export interface ConfigImportPreviewSummary {
   appPaths: ConfigImportPreviewEntry[]
   trackedProcessPaths: ConfigImportPreviewEntry[]
   customAppArgs: ConfigImportPreviewEntry[]
+  gameArgs: ConfigImportPreviewEntry[]
   droppedCount: number
   warnings: string[]
 }
