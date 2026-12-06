@@ -42,6 +42,7 @@ import {
 import { isConsoleExecutable } from './subsystem'
 import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
 import { resolveRunningConfiguredPaths } from './win32KillUtils'
+import { buildWindowsArgumentLine } from './windowsCommandLine'
 import type {
   AppLaunchResult,
   LateElevatedOutcome,
@@ -828,14 +829,20 @@ function createElevatedLaunchCommand(appPath: string, args: string[]) {
   // -WorkingDirectory mirrors the non-elevated cwd fix (#483). Best effort:
   // Windows may not propagate it across the elevation boundary, but stating
   // the intent is harmless and covers configurations where it does.
+  //
+  // The arguments go in as one finished, quoted string, never as the array:
+  // Start-Process joins an array with spaces and quotes nothing, so an
+  // argument containing a space or a quote reached the app split (#1098).
+  const argumentLine = buildWindowsArgumentLine(args)
   const payload = JSON.stringify({
     filePath: appPath,
-    args,
+    argumentLine,
     workingDirectory: path.dirname(appPath)
   })
+  // No -ArgumentList at all without arguments: Start-Process rejects an empty one.
   const startProcessCommand =
-    args.length > 0
-      ? 'Start-Process -FilePath $payload.filePath -ArgumentList $payload.args -WorkingDirectory $payload.workingDirectory -Verb RunAs'
+    argumentLine.length > 0
+      ? 'Start-Process -FilePath $payload.filePath -ArgumentList $payload.argumentLine -WorkingDirectory $payload.workingDirectory -Verb RunAs'
       : 'Start-Process -FilePath $payload.filePath -WorkingDirectory $payload.workingDirectory -Verb RunAs'
 
   return encodePowerShellCommand(
