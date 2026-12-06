@@ -26,6 +26,28 @@ autoUpdater.autoDownload = false
 // via an explicit quitAndInstallUpdate() call (mirrors autoDownload=false).
 autoUpdater.autoInstallOnAppQuit = false
 
+/**
+ * Value sent in `x-user-staging-id` on every update request, identical for
+ * every install (#1084).
+ *
+ * electron-updater otherwise sends the per-install UUID it keeps in
+ * `.updaterId`, so GitHub would see the same value from an install on every
+ * launch. The header only serves staged rollouts, which SimLauncher does not
+ * use, and even with a `stagingPercentage` the decision is computed locally
+ * from that file, not from this header. The nil UUID keeps the header's usual
+ * shape without identifying anyone.
+ */
+export const FIXED_STAGING_ID = '00000000-0000-0000-0000-000000000000'
+
+// `computeFinalHeaders()` assigns `requestHeaders` over the default
+// `{ 'x-user-staging-id': <uuid> }`, so this wins for the update-info request
+// (electron-updater 6.8.9, AppUpdater.getUpdateInfoAndProvider). Spread so an
+// auth header added later through `addAuthHeader()` is kept.
+autoUpdater.requestHeaders = {
+  ...autoUpdater.requestHeaders,
+  'x-user-staging-id': FIXED_STAGING_ID
+}
+
 // A dedicated sim rig is often offline, so the most common update "failure" is
 // simply no connectivity. Distinguish that from a real updater error (corrupt
 // download, server 4xx/5xx, signature mismatch) so the UI can show a calm

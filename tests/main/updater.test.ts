@@ -73,6 +73,36 @@ test('updater events forward to the renderer on the channels the preload subscri
   ])
 })
 
+// #1084: update checks must not carry electron-updater's per-install UUID.
+// The second half runs the real library merge on the configured headers, so a
+// change in electron-updater's precedence (defaults over requestHeaders) fails
+// here instead of silently putting the UUID back on the wire.
+test('update requests send a fixed staging ID instead of the per-install UUID (#1084)', async () => {
+  const { autoUpdater, updaterModule } = await loadUpdaterModule()
+  const configured = (autoUpdater as { requestHeaders: Record<string, string> }).requestHeaders
+
+  expect(configured['x-user-staging-id']).toBe(updaterModule.FIXED_STAGING_ID)
+  expect(updaterModule.FIXED_STAGING_ID).toBe('00000000-0000-0000-0000-000000000000')
+
+  // The subpath, not the package entry: the entry's lazy `autoUpdater` getter
+  // would construct a real NsisUpdater against the mocked electron app.
+  const { AppUpdater } = await vi.importActual<{ AppUpdater: { prototype: unknown } }>(
+    'electron-updater/out/AppUpdater'
+  )
+  const computeFinalHeaders = (
+    AppUpdater.prototype as unknown as {
+      computeFinalHeaders: (headers: Record<string, string>) => Record<string, string>
+    }
+  ).computeFinalHeaders
+  const perInstallUuid = '3f2b8c1e-6d4a-4f0b-9a7e-1c5d2e8f9b04'
+  const sent = computeFinalHeaders.call(
+    { requestHeaders: configured },
+    { 'x-user-staging-id': perInstallUuid }
+  )
+  expect(sent['x-user-staging-id']).toBe(updaterModule.FIXED_STAGING_ID)
+  expect(JSON.stringify(sent)).not.toContain(perInstallUuid)
+})
+
 test('install-update with a downloaded update sets isQuitting before quitAndInstall', async () => {
   const { appState, handlers } = await loadUpdaterModule()
   let isQuittingWhenInstalling: boolean | undefined
