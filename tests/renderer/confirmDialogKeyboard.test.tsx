@@ -12,6 +12,10 @@
  *   1. Enter with a dialog button focused does NOT call `onSave`.
  *   2. Enter with focus elsewhere (dialog container) still confirms.
  *   3. Escape still cancels regardless of focus.
+ *
+ * #1047 added a yes/no form: without `onDiscard` the dialog draws Save and
+ * Cancel only. The same contract is pinned for it, since its one remaining
+ * secondary button is now the Cancel the #476 guard has to stay out of.
  */
 
 import { describe, expect, test, vi, beforeEach } from 'vitest'
@@ -30,7 +34,9 @@ const onSave = vi.fn()
 const onDiscard = vi.fn()
 const onCancel = vi.fn()
 
-async function renderDialog(): Promise<{ unmount: () => void }> {
+async function renderDialog(
+  form: 'three-way' | 'yes-no' = 'three-way'
+): Promise<{ unmount: () => void }> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   let root: Root | null = null
@@ -38,14 +44,26 @@ async function renderDialog(): Promise<{ unmount: () => void }> {
   await act(async () => {
     root = createRoot(container)
     root.render(
-      <ConfirmDialog
-        isOpen
-        title="Unsaved changes"
-        message="Save before closing?"
-        onSave={onSave}
-        onDiscard={onDiscard}
-        onCancel={onCancel}
-      />
+      form === 'three-way' ? (
+        <ConfirmDialog
+          isOpen
+          title="Unsaved changes"
+          message="Save before closing?"
+          onSave={onSave}
+          onDiscard={onDiscard}
+          onCancel={onCancel}
+        />
+      ) : (
+        <ConfirmDialog
+          isOpen
+          title="Delete Profile"
+          message='Delete profile "Race"?'
+          saveLabel="Delete Profile"
+          cancelLabel="Keep Profile"
+          onSave={onSave}
+          onCancel={onCancel}
+        />
+      )
     )
   })
 
@@ -65,6 +83,19 @@ function getButton(label: string): HTMLButtonElement {
   )
   if (!button) throw new Error(`Button "${label}" not found`)
   return button
+}
+
+function buttonLabels(): string[] {
+  return Array.from(
+    document.querySelectorAll('[role="alertdialog"] button'),
+    (button) => button.textContent ?? ''
+  )
+}
+
+function click(target: Element): void {
+  act(() => {
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
 }
 
 function pressKey(target: Element, key: string): void {
@@ -151,6 +182,79 @@ describe('ConfirmDialog keyboard activation (#476)', () => {
       expect(onCancel).toHaveBeenCalledTimes(1)
       expect(onSave).not.toHaveBeenCalled()
       expect(onDiscard).not.toHaveBeenCalled()
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
+describe('ConfirmDialog forms (#1047)', () => {
+  beforeEach(() => {
+    onSave.mockClear()
+    onDiscard.mockClear()
+    onCancel.mockClear()
+  })
+
+  test('with onDiscard it is a three-way choice: Save, Discard, Cancel', async () => {
+    const harness = await renderDialog('three-way')
+    try {
+      expect(buttonLabels()).toEqual(['Save Changes', 'Discard', 'Cancel'])
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('without onDiscard it is a yes/no question with one way out', async () => {
+    const harness = await renderDialog('yes-no')
+    try {
+      expect(buttonLabels()).toEqual(['Delete Profile', 'Keep Profile'])
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('yes/no: Enter on the focused way out does NOT fire the Save action (#476)', async () => {
+    const harness = await renderDialog('yes-no')
+    try {
+      const keepButton = getButton('Keep Profile')
+      keepButton.focus()
+      pressKey(keepButton, 'Enter')
+
+      expect(onSave).not.toHaveBeenCalled()
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('yes/no: Enter with focus outside the buttons confirms exactly once', async () => {
+    const harness = await renderDialog('yes-no')
+    try {
+      const dialog = document.querySelector('[role="alertdialog"]')
+      if (!dialog) throw new Error('Dialog not found')
+      pressKey(dialog, 'Enter')
+
+      expect(onSave).toHaveBeenCalledTimes(1)
+      expect(onCancel).not.toHaveBeenCalled()
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('yes/no: Escape, a backdrop click and the way-out button each cancel', async () => {
+    const harness = await renderDialog('yes-no')
+    try {
+      const saveButton = getButton('Delete Profile')
+      saveButton.focus()
+      pressKey(saveButton, 'Escape')
+
+      const backdrop = document.querySelector('[role="alertdialog"]')?.previousElementSibling
+      if (!backdrop) throw new Error('Backdrop not found')
+      click(backdrop)
+
+      click(getButton('Keep Profile'))
+
+      expect(onCancel).toHaveBeenCalledTimes(3)
+      expect(onSave).not.toHaveBeenCalled()
     } finally {
       harness.unmount()
     }

@@ -152,11 +152,9 @@ export function useCustomSlots({
       title="Remove Custom App"
       message={`Remove ${customSlotRemoveConfirm?.slotName || 'this custom app'} and its executable path?`}
       saveLabel="Remove App"
-      discardLabel="Keep App"
+      cancelLabel="Keep App"
       saveClassName="danger-action"
-      discardClassName="neutral-action"
       onSave={handleConfirmRemoveCustomSlot}
-      onDiscard={() => setCustomSlotRemoveConfirm(null)}
       onCancel={() => setCustomSlotRemoveConfirm(null)}
     />
   )

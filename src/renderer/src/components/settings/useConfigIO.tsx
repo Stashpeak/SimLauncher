@@ -136,11 +136,9 @@ export function useConfigIO({ notify, onConfigImported }: UseConfigIOArgs): UseC
         title="Import Config"
         message="Importing a config file will replace your current SimLauncher settings. Continue?"
         saveLabel="Import Config"
-        discardLabel="Cancel Import"
+        cancelLabel="Cancel Import"
         saveClassName="danger-action"
-        discardClassName="neutral-action"
         onSave={handleConfirmImportConfig}
-        onDiscard={() => setImportConfirmOpen(false)}
         onCancel={() => setImportConfirmOpen(false)}
       />
 

@@ -180,6 +180,12 @@ describe('App discards say why, and a revert keeps the editor (#951)', () => {
     expect(h.gameListMounts).toBe(1)
 
     await press('Discard')
+    // #1047: a yes/no question, so Keep Editing is the one way out (no extra Cancel).
+    expect(
+      Array.from(document.body.querySelectorAll('[role="alertdialog"] button'), (dialogAction) =>
+        dialogAction.textContent?.trim()
+      )
+    ).toEqual(['Discard Changes', 'Keep Editing'])
     await press('Discard Changes', { inDialog: true })
 
     expect(h.intents).toEqual(['revert'])

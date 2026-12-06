@@ -217,11 +217,9 @@ export function ProfileEditor(props: ProfileEditorProps): ReactNode {
         title="Delete Profile"
         message={`Delete profile "${editor.profileDeleteConfirm?.profileName || ''}"?`}
         saveLabel="Delete Profile"
-        discardLabel="Keep Profile"
+        cancelLabel="Keep Profile"
         saveClassName="danger-action"
-        discardClassName="neutral-action"
         onSave={editor.confirmDeleteProfile}
-        onDiscard={() => editor.setProfileDeleteConfirm(null)}
         onCancel={() => editor.setProfileDeleteConfirm(null)}
       />
     </div>
