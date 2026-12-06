@@ -221,6 +221,14 @@ export interface ProfileLaunchEntry {
    */
   key: string
   path: string
+  /**
+   * The game's own arguments, as stored on the profile being launched (#861).
+   * Set only on the game entry, and taken by KEY when the entry is built, never
+   * matched by path: #357 lets a utility slot point at the game's exe, and that
+   * slot keeps its own `appArgs`. Utility arguments stay in `appArgs`, looked up
+   * by `key` at spawn time.
+   */
+  args?: string
 }
 
 export type ProfileLaunchInput = string | ProfileLaunchEntry

@@ -14,6 +14,7 @@ export interface ConfigImportPreviewSummary {
   appPaths: Array<{ key: string; path?: string; args?: string }>
   trackedProcessPaths: Array<{ key: string; path?: string; args?: string }>
   customAppArgs: Array<{ key: string; path?: string; args?: string }>
+  gameArgs: Array<{ key: string; path?: string; args?: string }>
   droppedCount: number
   warnings: string[]
 }
@@ -75,7 +76,8 @@ export function ImportPreviewDialog({
     summary.gamePaths.length +
     summary.appPaths.length +
     summary.trackedProcessPaths.length +
-    summary.customAppArgs.length
+    summary.customAppArgs.length +
+    summary.gameArgs.length
 
   return createPortal(
     <div className="fixed inset-0 z-100 flex items-center justify-center p-4 backdrop-blur-md">
@@ -109,6 +111,9 @@ export function ImportPreviewDialog({
 
         <div className="mb-6 grid max-h-[50vh] gap-4 overflow-auto pr-1">
           <PreviewSection title="Game executable paths" items={summary.gamePaths} valueKey="path" />
+          {/* Per profile (#861): a flag on the game exe is exactly what this
+              screen exists to show before the import is trusted. */}
+          <PreviewSection title="Game launch arguments" items={summary.gameArgs} valueKey="args" />
           <PreviewSection title="App executable paths" items={summary.appPaths} valueKey="path" />
           <PreviewSection
             title="Tracked process paths"

@@ -70,6 +70,7 @@ const SUMMARY: ConfigImportPreviewSummary = {
   appPaths: [],
   trackedProcessPaths: [],
   customAppArgs: [],
+  gameArgs: [],
   droppedCount: 0,
   warnings: []
 }

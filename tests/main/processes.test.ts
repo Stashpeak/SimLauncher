@@ -2268,6 +2268,67 @@ test('launchProfileApps resolves args per utility key when two slots share the s
   })
 })
 
+// #861, the requester's case: Le Mans Ultimate with `+XR`. The game's
+// arguments ride on its entry and reach the game only. A utility slot that
+// points at the same exe (#357) keeps its own appArgs and gets none of them.
+test('the game arguments reach the game, and a slot sharing its exe keeps its own (#861)', async () => {
+  markExistingPath('C:/Games/LMU.exe')
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps } = await loadProcessModulesWithStore({
+    gamePaths: { lmu: 'C:/Games/LMU.exe' },
+    appPaths: { simhub: 'C:/Tools/SimHub.exe', customapp1: 'C:/Games/LMU.exe' },
+    appArgs: { simhub: '--minimized', customapp1: '--benchmark' }
+  })
+
+  await expect(
+    launchProfileApps(sender, 'lmu', [
+      { key: 'lmu', path: 'C:/Games/LMU.exe', args: '+XR' },
+      { key: 'simhub', path: 'C:/Tools/SimHub.exe' },
+      { key: 'customapp1', path: 'C:/Games/LMU.exe' }
+    ])
+  ).resolves.toMatchObject({ success: true, launchedCount: 3 })
+
+  expect(spawnCalls.map(({ appPath, args }) => ({ appPath, args }))).toEqual([
+    { appPath: 'C:/Games/LMU.exe', args: ['+XR'] },
+    { appPath: 'C:/Tools/SimHub.exe', args: ['--minimized'] },
+    { appPath: 'C:/Games/LMU.exe', args: ['--benchmark'] }
+  ])
+})
+
+test('blank game arguments add no empty argv entry (#861)', async () => {
+  markExistingPath('C:/Games/LMU.exe')
+  const { launchProfileApps } = await loadProcessModulesWithStore({
+    gamePaths: { lmu: 'C:/Games/LMU.exe' }
+  })
+
+  await launchProfileApps(sender, 'lmu', [{ key: 'lmu', path: 'C:/Games/LMU.exe', args: '   ' }])
+
+  expect(spawnCalls[0]).toMatchObject({ appPath: 'C:/Games/LMU.exe', args: [] })
+})
+
+// The elevated fallback must pass the same argv the normal spawn would have:
+// the arguments are resolved once, before the spawn that fails with EACCES.
+test('an elevated game launch passes the game arguments, quoted for Windows (#861)', async () => {
+  markExistingPath('C:/Games/LMU.exe')
+  spawnErrors.set('C:/Games/LMU.exe', makeAccessDeniedError())
+  const { launchProfileApps } = await loadProcessModulesWithStore({
+    gamePaths: { lmu: 'C:/Games/LMU.exe' }
+  })
+
+  await launchProfileApps(sender, 'lmu', [
+    { key: 'lmu', path: 'C:/Games/LMU.exe', args: '+XR --config "C:/My Setups/vr.json"' }
+  ])
+
+  const elevatedCall = execFileCalls.find((call) => call.command === 'powershell.exe')
+  const decodedCommand = Buffer.from(elevatedCall!.args[3], 'base64').toString('utf16le')
+  const payload = JSON.parse(decodedCommand.split("@'\n")[1].split("\n'@")[0])
+  expect(commandLineToArgv(payload.argumentLine)).toEqual([
+    '+XR',
+    '--config',
+    'C:/My Setups/vr.json'
+  ])
+})
+
 // Console-subsystem exes spawned with detached get DETACHED_PROCESS on
 // Windows — no console is created and e.g. powershell.exe exits 0 without
 // executing anything. They must spawn non-detached so a console is allocated;

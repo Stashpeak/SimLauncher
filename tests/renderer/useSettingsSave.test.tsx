@@ -467,6 +467,32 @@ describe('useSettingsSave (#645)', () => {
     }
   })
 
+  // #861: arguments are also rejected for an invisible character, and saying
+  // "too long" about a short value would send the user chasing the wrong fix.
+  test('#861: an argument dropped for an invisible character says so, by slot name', async () => {
+    saveSettingsMock.mockImplementation((patch: Record<string, unknown>) =>
+      Promise.resolve({
+        settings: { ...patch, appArgs: {} },
+        dropped: [{ field: 'appArgs', key: 'simhub', reason: 'invalid-character' }]
+      })
+    )
+
+    const harness = await renderSave(buildArgs())
+    try {
+      await act(async () => {
+        await harness.handleSave()
+      })
+
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.stringContaining('SimHub (arguments contain an invisible character)'),
+        'warn'
+      )
+      expect(notifyMock).not.toHaveBeenCalledWith(expect.stringContaining('too long'), 'warn')
+    } finally {
+      harness.unmount()
+    }
+  })
+
   // #711: appNames was the one tracked dictionary with no write-back. The
   // visible symptom was not the stale input but a permanently dirty panel: the
   // resetDirty baseline IS built from persistedSettings, so live state kept a

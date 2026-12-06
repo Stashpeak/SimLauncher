@@ -22,6 +22,11 @@ function getDroppedEntryReason(entry: DroppedSettingsEntry): string {
   if (entry.reason === 'not-an-exe') {
     return 'must be an .exe path'
   }
+  // Only arguments are checked for this (#861): an invisible or bidi-control
+  // character, which could make the import preview show something else.
+  if (entry.reason === 'invalid-character') {
+    return 'arguments contain an invisible character'
+  }
   switch (entry.field) {
     case 'appNames':
       return 'name is too long'

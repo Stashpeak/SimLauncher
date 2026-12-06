@@ -771,9 +771,14 @@ export function parseCommandLineArgs(input: string): string[] {
   return args
 }
 
-function getAppArgs(appKey: string) {
-  const appArgs = getStoredStringRecord('appArgs')
-  const args = appArgs[appKey]
+/**
+ * The argv for one launch entry. The game's arguments travel on its entry, from
+ * the profile being launched (#861); a utility's are per slot in `appArgs`
+ * (#357). Re-checked as a string here because the entry crossed a module
+ * boundary on its way from the profile.
+ */
+function getLaunchEntryArgs(entry: ProfileLaunchEntry) {
+  const args = entry.args !== undefined ? entry.args : getStoredStringRecord('appArgs')[entry.key]
   return typeof args === 'string' && args.trim().length > 0 ? parseCommandLineArgs(args) : []
 }
 
@@ -789,7 +794,13 @@ export function normalizeLaunchInput(
   gameKey: string
 ): ProfileLaunchEntry {
   if (typeof input !== 'string') {
-    return { key: input.key, path: input.path }
+    // Rebuilt rather than passed through, so `args` has to be carried on
+    // explicitly or the game's arguments are lost here (#861).
+    return {
+      key: input.key,
+      path: input.path,
+      ...(typeof input.args === 'string' ? { args: input.args } : {})
+    }
   }
 
   const gamePaths = getStoredStringRecord('gamePaths')
@@ -1146,6 +1157,9 @@ export async function spawnDetachedApp(
   // The caller passes it whenever the profile being launched is not the
   // persisted active one; the fallback covers direct use of this function.
   const isTracked = trackingEnabled ?? isProcessTrackingEnabled(getActiveProfileForGame(gameKey))
+  // Resolved once, before the try: the normal spawn and both elevated
+  // fallbacks (the 'error' handler and the catch) must pass the same argv.
+  const args = getLaunchEntryArgs(entry)
   // What was running just before the game starts, so the running poll can tell
   // the stub's child from a secondary that was already up (#978). Read here and
   // fresh, not reused from the sequence's opening read: utilities launched
@@ -1175,7 +1189,6 @@ export async function spawnDetachedApp(
     }
 
     try {
-      const args = getAppArgs(appKey)
       // Always start an app in its own folder, the way Explorer/Steam do.
       // Apps that resolve assets relative to their CWD (e.g. iOverlay's WIC
       // sprite loads) break — and can leak memory until OOM — when they
@@ -1254,9 +1267,7 @@ export async function spawnDetachedApp(
           // in which case launchElevated starts nothing and reports the attempt
           // as cancelled — its own start is guarded (#715). Nothing is running
           // here either way: this spawn failed.
-          resolveOnce(
-            await launchElevated(appPath, getAppArgs(appKey), gameKey, signal, isTracked, appKey)
-          )
+          resolveOnce(await launchElevated(appPath, args, gameKey, signal, isTracked, appKey))
           return
         }
 
@@ -1346,9 +1357,7 @@ export async function spawnDetachedApp(
 
       // Same handoff-vs-failure distinction as the 'error' handler above.
       if (isElevatedLaunchError(err)) {
-        launchElevated(appPath, getAppArgs(appKey), gameKey, signal, isTracked, appKey).then(
-          resolveOnce
-        )
+        launchElevated(appPath, args, gameKey, signal, isTracked, appKey).then(resolveOnce)
         return
       }
 
