@@ -27,6 +27,34 @@ import {
  * path" quotes still matches (Codex P2 on #1095): the store strips those
  * quotes, so the saved entry does collide at runtime.
  */
+/**
+ * The comparison key for one overlap check. `getPathComparisonKey` plus the
+ * `.` and `..` folding main gets from `path.resolve` in
+ * `normalizePathForComparison`: `C:/Tools/SimHub/./SimHubWPF.exe` is saved as
+ * typed and matches the companion at runtime, so the save-time check has to see
+ * it too (CodeRabbit on #1095). Local on purpose: the shared key also feeds
+ * GameList's icon lookup, which this must not change.
+ */
+function getOverlapKey(value: string): string {
+  const segments: string[] = []
+  getPathComparisonKey(value)
+    .split('\\')
+    .forEach((segment) => {
+      if (segment === '.') {
+        return
+      }
+      if (segment === '..') {
+        // Never above the drive or share root, as path.resolve.
+        if (segments.length > 1) {
+          segments.pop()
+        }
+        return
+      }
+      segments.push(segment)
+    })
+  return segments.join('\\')
+}
+
 export function findSecondaryCompanionOverlaps(
   trackedProcessPaths: string[],
   companionPaths: string[]
@@ -34,7 +62,7 @@ export function findSecondaryCompanionOverlaps(
   const companions = companionPaths
     .map(normalizeConfiguredExePath)
     .filter((companionPath) => companionPath.length > 0)
-  const companionKeys = new Set(companions.map(getPathComparisonKey))
+  const companionKeys = new Set(companions.map(getOverlapKey))
   const companionNames = new Set(
     companions.map((companionPath) => getPathDisplayName(companionPath).toLowerCase())
   )
@@ -47,7 +75,7 @@ export function findSecondaryCompanionOverlaps(
     }
     const matches = isBareExeName(entry)
       ? companionNames.has(name.toLowerCase())
-      : companionKeys.has(getPathComparisonKey(entry))
+      : companionKeys.has(getOverlapKey(entry))
     if (matches && !overlaps.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
       overlaps.push(name)
     }

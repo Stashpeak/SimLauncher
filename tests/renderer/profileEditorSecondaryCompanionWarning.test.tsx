@@ -161,6 +161,20 @@ describe('the profile save names a secondary that is also a companion (#932, poi
 })
 
 describe('findSecondaryCompanionOverlaps', () => {
+  // CodeRabbit on #1095: main folds `.` and `..` (path.resolve), so these are
+  // the companion at runtime and must be named at save.
+  test('folds . and .. segments the way main compares paths', () => {
+    expect(
+      findSecondaryCompanionOverlaps(
+        ['C:/Tools/SimHub/./SimHubWPF.exe', 'C:/Tools/Other/../SimHub/SimHubWPF.exe'],
+        [SIMHUB]
+      )
+    ).toEqual(['SimHubWPF.exe'])
+    expect(findSecondaryCompanionOverlaps(['C:/Tools/SimHub/../SimHubWPF.exe'], [SIMHUB])).toEqual(
+      []
+    )
+  })
+
   test('names each overlap once, in list order', () => {
     expect(
       findSecondaryCompanionOverlaps(
