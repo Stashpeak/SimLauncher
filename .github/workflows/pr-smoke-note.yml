@@ -22,13 +22,19 @@ name: PR smoke note
 # that the decision was good; only a human reading the diff can judge that, and
 # the run-sheet closeout is where a wrong "needs none" gets named.
 #
-# `pull_request_target` (matching pr-title.yml) so the gate also fires when the
-# body is edited after opening, which is when most people fill this in. Nothing
-# from the PR is ever checked out or executed here — this job reads the event
-# payload and the changed-file list, and treats both strictly as data — which is
-# what keeps that trigger safe.
+# `edited` is in the types so the gate also fires when the body is edited after
+# opening, which is when most people fill this in. Nothing from the PR is ever
+# checked out or executed here: this job reads the event payload and the
+# changed-file list, and treats both strictly as data.
+#
+# `pull_request`, not `pull_request_target` (#1096). This used to be
+# `pull_request_target`, matching pr-title.yml, but since 2026-12-02 GitHub
+# blocks that trigger by default on public repositories, and every run ended in
+# `startup_failure` with no jobs. `pull_request` carries `edited` too. A fork PR
+# could now edit this file to pass, which is acceptable for a gate that is not
+# required for merging.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
