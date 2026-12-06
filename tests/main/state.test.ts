@@ -64,7 +64,13 @@ test('pruneStoppedRunningProcesses drops only entries whose exe is no longer run
 
 test('pruneExpiredProcessNameMismatchWarnings removes only expired entries', () => {
   const now = 1_000_000
-  const warning = { path: 'C:/Tools/App.exe', name: 'App.exe', gameKey: 'iracing', warning: 'w' }
+  const warning = {
+    path: 'C:/Tools/App.exe',
+    name: 'App.exe',
+    gameKey: 'iracing',
+    isGame: false,
+    warning: 'w'
+  }
   processNameMismatchWarnings.set('expired', { ...warning, expiresAt: now - 1 })
   processNameMismatchWarnings.set('expiring-now', { ...warning, expiresAt: now })
   processNameMismatchWarnings.set('future', { ...warning, expiresAt: now + 1 })
@@ -102,6 +108,7 @@ test('dismissAppIcon clears both the mismatch warning and the unclosed entry for
     path: appPath,
     name: 'Foo.exe',
     gameKey: 'iracing',
+    isGame: false,
     warning: 'w'
   })
   unclosedProcesses.set(

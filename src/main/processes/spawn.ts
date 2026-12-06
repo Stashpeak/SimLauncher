@@ -1309,6 +1309,7 @@ export async function spawnDetachedApp(
             path: appPath,
             name: path.basename(appPath),
             gameKey,
+            isGame: wasGame,
             warning,
             namesRunningAtLaunch: wasGame ? namesRunningAtLaunch : undefined
           })

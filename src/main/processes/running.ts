@@ -19,6 +19,7 @@ import {
   pathsEqual
 } from '../utils'
 
+import { createRoleResolver, type RunningAppRole } from './gameIdentity'
 import { getClosableLaunchedAppGameKeys, pruneUnclosedProcesses } from './kill'
 import {
   getGamesHeldDuringClose,
@@ -50,6 +51,11 @@ export interface RunningApp {
   path: string
   name: string
   gameKey: string
+  /**
+   * The game itself or one of its companions, decided here rather than by the
+   * renderer (#874, #946). See `RunningAppRole`.
+   */
+  role: RunningAppRole
   tracked: boolean
   warning?: string
   elevated?: boolean
@@ -187,8 +193,9 @@ async function getTrackedRunningApps(
   appPaths: Record<string, string> | undefined,
   gamePaths: Record<string, string> | undefined
 ) {
-  const trackedApps: { path: string; name: string; gameKey: string; tracked: boolean }[] = []
+  const trackedApps: RunningApp[] = []
   const seen = new Set<string>()
+  const roleOf = createRoleResolver((gameKey) => getActiveStoredProfile(profiles?.[gameKey]))
 
   Object.entries(profiles || {}).forEach(([gameKey, profileEntry]) => {
     if (!adoptedOrLaunchedGameKeys.has(gameKey)) {
@@ -216,6 +223,9 @@ async function getTrackedRunningApps(
           path: trackedPath,
           name: path.basename(trackedPath),
           gameKey,
+          // Found through the config, so the config is the right authority here:
+          // the configured game path, or a secondary executable, is the game.
+          role: roleOf(gameKey, trackedPath, pathsEqual(trackedPath, gamePaths?.[gameKey])),
           tracked: true
         })
         seen.add(dedupeKey)
@@ -493,9 +503,10 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
         return
       }
 
-      const gamePath = gamePaths[entry.gameKey]
-
-      if (!pathsEqual(entry.path, gamePath)) {
+      // Game entries only, judged by what was launched as the game rather than
+      // by the game path configured now (#874): repointing the path while the
+      // stub's warning stands must not turn it into a companion's warning.
+      if (!entry.isGame) {
         return
       }
 
@@ -547,18 +558,30 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
     })
   }
 
-  const launchedApps = Array.from(runningProcesses.values()).map((appProcess) => ({
+  // Each entry's role, decided once here so the renderer never has to work it
+  // out from a path comparison against config that may have changed since the
+  // launch (#874). A launched entry is the game when it was launched as the game;
+  // that record does not move when the game path is edited mid-session. Any
+  // entry is also the game when its profile lists it under "Secondary
+  // executables to watch" (#932, #946).
+  const roleOf = createRoleResolver((gameKey) => getActiveStoredProfile(profiles[gameKey]))
+
+  const launchedApps: RunningApp[] = Array.from(runningProcesses.values()).map((appProcess) => ({
     path: appProcess.path,
     name: appProcess.name,
     gameKey: appProcess.gameKey,
+    role: roleOf(appProcess.gameKey, appProcess.path, appProcess.isGame),
     tracked: false
   }))
-  const unclosedApps = Array.from(unclosedProcesses.values())
+  // Unclosed entries come from a Close Apps that failed, and Close Apps never
+  // targets the game, so these are companions unless the list changed since.
+  const unclosedApps: RunningApp[] = Array.from(unclosedProcesses.values())
     .filter((appProcess) => isPathRunning(appProcess.path))
     .map((appProcess) => ({
       path: appProcess.path,
       name: appProcess.name,
       gameKey: appProcess.gameKey,
+      role: roleOf(appProcess.gameKey, appProcess.path, false),
       tracked: true,
       warning: appProcess.error,
       elevated: appProcess.elevated ?? appProcess.reason === 'access_denied'
@@ -574,12 +597,13 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
   // the original look alive, so the user was told nothing about a companion
   // that had re-execed under a name SimLauncher cannot track.
   const mismatchEntries = Array.from(processNameMismatchWarnings.values())
-  const mismatchWarnings = mismatchEntries
+  const mismatchWarnings: RunningApp[] = mismatchEntries
     .filter((entry) => entry.handedOffTo === undefined && !isPathRunning(entry.path))
     .map((entry) => ({
       path: entry.path,
       name: entry.name,
       gameKey: entry.gameKey,
+      role: roleOf(entry.gameKey, entry.path, entry.isGame),
       tracked: false,
       warning: entry.warning
     }))
@@ -667,6 +691,7 @@ function normalizeRunningAppsSnapshot({ apps, closableGameKeys }: RunningAppsSna
       gameKey: app.gameKey,
       name: app.name,
       path: app.path,
+      role: app.role,
       tracked: app.tracked ?? false,
       warning: app.warning ?? ''
     })),
