@@ -2,6 +2,8 @@ import type { WebContents } from 'electron'
 import { beforeEach, expect, test, vi } from 'vitest'
 import path from 'path'
 
+import { commandLineToArgv } from './commandLineToArgv'
+
 type StoreData = Record<string, unknown>
 type MockWebContents = {
   isDestroyed: () => boolean
@@ -2179,18 +2181,22 @@ test('launchProfileApps uses encoded PowerShell command for elevated launches wi
   const decodedCommand = Buffer.from(elevatedCall!.args[3], 'base64').toString('utf16le')
   expect(decodedCommand).toContain("$payload = ConvertFrom-Json @'")
   expect(decodedCommand).toContain(
-    'Start-Process -FilePath $payload.filePath -ArgumentList $payload.args -WorkingDirectory $payload.workingDirectory -Verb RunAs'
+    'Start-Process -FilePath $payload.filePath -ArgumentList $payload.argumentLine -WorkingDirectory $payload.workingDirectory -Verb RunAs'
   )
-  expect(JSON.parse(decodedCommand.split("@'\n")[1].split("\n'@")[0])).toEqual({
+  // #1098: one quoted string, not the array, which Start-Process would join
+  // with bare spaces and so split `Sim Configs` into two arguments.
+  const payload = JSON.parse(decodedCommand.split("@'\n")[1].split("\n'@")[0])
+  expect(payload).toEqual({
     filePath: 'C:/Tools/Admin Tool.exe',
-    args: [
-      '--path',
-      'C:/Users/Driver/Sim Configs',
-      '--literal',
-      "$(Start-Process calc); 'single' & value"
-    ],
+    argumentLine: `--path "C:/Users/Driver/Sim Configs" --literal "$(Start-Process calc); 'single' & value"`,
     workingDirectory: 'C:/Tools'
   })
+  expect(commandLineToArgv(payload.argumentLine)).toEqual([
+    '--path',
+    'C:/Users/Driver/Sim Configs',
+    '--literal',
+    "$(Start-Process calc); 'single' & value"
+  ])
 })
 
 test('launchProfileApps omits PowerShell ArgumentList for elevated launches without custom args', async () => {
@@ -2220,7 +2226,7 @@ test('launchProfileApps omits PowerShell ArgumentList for elevated launches with
   expect(decodedCommand).not.toContain('-ArgumentList')
   expect(JSON.parse(decodedCommand.split("@'\n")[1].split("\n'@")[0])).toEqual({
     filePath: 'C:/Tools/Admin Tool.exe',
-    args: [],
+    argumentLine: '',
     workingDirectory: 'C:/Tools'
   })
 })
