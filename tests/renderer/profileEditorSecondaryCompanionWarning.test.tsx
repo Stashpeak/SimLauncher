@@ -139,6 +139,14 @@ describe('the profile save names a secondary that is also a companion (#932, poi
     expect(lastToast()[1]).toBe('warn')
   })
 
+  // Codex P2 on #1095: Explorer's "Copy as path" wraps the value in quotes,
+  // the editor accepts it and the store strips them, so it does collide.
+  test('a quoted "Copy as path" value still warns', async () => {
+    expect(await saveWithSecondary(`"${SIMHUB}"`)).toBe(true)
+
+    expect(lastToast()[1]).toBe('warn')
+  })
+
   test('the same image name at another path is a different process: plain success', async () => {
     expect(await saveWithSecondary('D:/Other/SimHubWPF.exe')).toBe(true)
 
@@ -180,4 +188,13 @@ test('the toast speaks in the plural for several overlaps', () => {
   expect(toast.type).toBe('warn')
   expect(toast.message).toContain('SimHubWPF.exe, CrewChiefV4.exe are also companion apps')
   expect(toast.message).toContain('Close Apps leaves them running')
+})
+
+// Review bot on #1095: a utility can be enabled in the profile and still have
+// no path in Settings. It names nothing to collide with, so it must neither
+// warn nor break the plain success.
+test('an enabled companion with no configured path does not count', () => {
+  const toast = getProfileSavedToast(['SimHubWPF.exe'], [{ id: 'simhub', enabled: true }], {})
+
+  expect(toast).toEqual({ message: 'Profile saved!', type: 'success', duration: 2500 })
 })

@@ -1,4 +1,9 @@
-import { getPathComparisonKey, getPathDisplayName, isBareExeName } from '../../../shared/path'
+import {
+  getPathComparisonKey,
+  getPathDisplayName,
+  isBareExeName,
+  normalizeConfiguredExePath
+} from '../../../shared/path'
 
 /**
  * The "Secondary executables to watch" entries of a profile that are also one
@@ -16,19 +21,26 @@ import { getPathComparisonKey, getPathDisplayName, isBareExeName } from '../../.
  * src/main/processes/gameIdentity.ts): a bare image name catches a companion
  * with that image name wherever it lives, a path catches only the companion at
  * that path. Returns display names, each once, in list order.
+ *
+ * Every value is compared in the form the store will save it in
+ * (`normalizeConfiguredExePath`), so a path pasted with Explorer's "Copy as
+ * path" quotes still matches (Codex P2 on #1095): the store strips those
+ * quotes, so the saved entry does collide at runtime.
  */
 export function findSecondaryCompanionOverlaps(
   trackedProcessPaths: string[],
   companionPaths: string[]
 ): string[] {
-  const companions = companionPaths.filter((companionPath) => companionPath.trim().length > 0)
+  const companions = companionPaths
+    .map(normalizeConfiguredExePath)
+    .filter((companionPath) => companionPath.length > 0)
   const companionKeys = new Set(companions.map(getPathComparisonKey))
   const companionNames = new Set(
     companions.map((companionPath) => getPathDisplayName(companionPath).toLowerCase())
   )
   const overlaps: string[] = []
 
-  trackedProcessPaths.forEach((entry) => {
+  trackedProcessPaths.map(normalizeConfiguredExePath).forEach((entry) => {
     const name = getPathDisplayName(entry)
     if (!name) {
       return
