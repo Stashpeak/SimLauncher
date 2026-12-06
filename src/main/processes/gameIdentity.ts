@@ -150,7 +150,7 @@ export function getConfiguredGameExePaths(): Set<string> {
 // race.
 export function getConfiguredSecondaryMatcher(): (processPath: string) => boolean {
   return createConfiguredSecondaryMatcher(
-    Object.values(getStoredProfiles() || {}).map(getActiveStoredProfile)
+    Object.values(getStoredProfiles()).map(getActiveStoredProfile)
   )
 }
 

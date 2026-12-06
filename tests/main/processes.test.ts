@@ -5181,20 +5181,32 @@ test('a bare secondary name equal to the game exe is never a Close Apps target (
 // That path was a target because it was not a configured game path, so Close
 // Apps ended the race.
 test('a secondary stored as a full path is never a Close Apps target (#932)', async () => {
+  const contentManager = 'C:/Games/AC/Content Manager.exe'
   const acs = 'C:/Games/AC/acs.exe'
+  // Content Manager runs too, so the row adopts the session and surfaces the
+  // secondary at all: what it is surfaced AS is half of the fix.
+  markExistingPath(contentManager)
+  registerProcess(contentManager, 'content manager.exe', '4141')
+  processNames.add('content manager.exe')
   markExistingPath(acs)
   registerProcess(acs, 'acs.exe', '4242')
   processNames.add('acs.exe')
-  const { collectRunningAppsSnapshot, killLaunchedApps } = await loadProcessModulesWithStore({
-    gamePaths: { ac: 'C:/Games/AC/Content Manager.exe' },
-    profiles: {
-      ac: {
-        activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acs] }]
+  const { collectRunningAppsSnapshot, getRunningApps, killLaunchedApps } =
+    await loadProcessModulesWithStore({
+      gamePaths: { ac: contentManager },
+      profiles: {
+        ac: {
+          activeProfileId: 'default',
+          profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acs] }]
+        }
       }
-    }
-  })
+    })
 
+  // The game, so the row lights its dot rather than drawing a companion chip
+  // for it (the full-path sibling of the bare-name case above).
+  await expect(getRunningApps()).resolves.toEqual(
+    expect.arrayContaining([expect.objectContaining({ path: acs, gameKey: 'ac', role: 'game' })])
+  )
   expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
   await killLaunchedApps('ac')
   // The tray's Close Apps is the all-profiles close, and it holds too.
