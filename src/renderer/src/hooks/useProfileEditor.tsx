@@ -25,6 +25,7 @@ import { getFileIcon, browsePath, launchProfile } from '../lib/electron'
 import { useAppsSettings } from '../components/settings/AppsContext'
 import { syncProfileUtilitiesWithSettings } from '../lib/profileEditorSettingsSync'
 import { formatSkippedLaunchEntries } from '../lib/skippedLaunchEntries'
+import { getProfileSavedToast } from '../lib/secondaryCompanionOverlap'
 import { getExePathRejectReason } from '../../../shared/path'
 
 export interface ProfileEditorProps {
@@ -457,6 +458,14 @@ export function useProfileEditor({
     )
   }
 
+  // A secondary that is also one of this profile's enabled companions is saved,
+  // but named in the toast: it is treated as the game, so auto-close waits for
+  // it and Close Apps leaves it running (#932, point 3).
+  const notifyProfileSaved = () => {
+    const toast = getProfileSavedToast(trackedProcessPaths, profileUtilities, appPaths)
+    notify(toast.message, toast.type, toast.duration)
+  }
+
   // The store's sanitizer DROPS a secondary executable it rejects and reports
   // nothing back, so once the field takes typed input an in-place edit of a
   // working path to, say, a .txt would toast "Profile saved!" and erase the
@@ -607,7 +616,7 @@ export function useProfileEditor({
       resetDirty()
       onProfileCommitted?.()
 
-      notify('Profile saved!', 'success', 2500)
+      notifyProfileSaved()
 
       if (shouldLaunch) {
         executeLaunch()
@@ -668,7 +677,7 @@ export function useProfileEditor({
       await onProfilesChanged()
       resetDirty()
       onProfileCommitted?.()
-      notify('Profile saved!', 'success', 2500)
+      notifyProfileSaved()
       return true
     } catch (err) {
       console.error('Failed to save profile', err)
