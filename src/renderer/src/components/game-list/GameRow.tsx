@@ -914,9 +914,8 @@ export function GameRow({
         title="Switch Running Profile"
         message={profileSwitchConfirm?.message || ''}
         saveLabel="Switch Profile"
-        discardLabel="Keep Current"
+        cancelLabel="Keep Current"
         onSave={handleConfirmProfileSwitch}
-        onDiscard={() => setProfileSwitchConfirm(null)}
         onCancel={() => setProfileSwitchConfirm(null)}
       />
     </div>

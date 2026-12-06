@@ -358,13 +358,17 @@ describe('every way to back out of the import flow leaves focus on Import config
 
   // The control from the issue: declining the confirm never set the busy
   // state, so it restored focus before the fix too. Pinned so it stays that way.
-  test.each([['Escape'], ['Cancel Import'], ['Cancel']])(
+  test.each([['Escape'], ['Cancel Import']])(
     'declining the "replace your settings" confirm with %s',
     async (exit) => {
       await render()
       importButton.focus()
       await press(importButton)
       expect(openDialog()?.textContent).toContain('replace your current SimLauncher settings')
+      // #1047: a yes/no question, so one way out rather than Cancel Import + Cancel.
+      expect(
+        Array.from(openDialog()!.querySelectorAll('button'), (button) => button.textContent)
+      ).toEqual(['Import Config', 'Cancel Import'])
 
       if (exit === 'Escape') await pressEscape()
       else await press(dialogButton(exit))

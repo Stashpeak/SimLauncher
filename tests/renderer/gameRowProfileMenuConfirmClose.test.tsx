@@ -181,9 +181,13 @@ describe('profile menu closes before the switch confirmation (#884, Codex P1)', 
     await renderRunningRow()
     await openMenuAndPick('Race')
     expect(dialog()).not.toBeNull()
+    // #1047: a yes/no question, so Keep Current is the one way out (no extra Cancel).
+    expect(
+      Array.from(dialog()!.querySelectorAll('button'), (button) => button.textContent)
+    ).toEqual(['Switch Profile', 'Keep Current'])
 
     await act(async () => {
-      dialogButton('Cancel').click()
+      dialogButton('Keep Current').click()
     })
 
     expect(dialog()).toBeNull()
@@ -205,7 +209,7 @@ describe('profile menu closes before the switch confirmation (#884, Codex P1)', 
     expect(dialog()).not.toBeNull()
 
     await act(async () => {
-      dialogButton('Cancel').click()
+      dialogButton('Keep Current').click()
     })
 
     expect(document.activeElement).toBe(trigger())

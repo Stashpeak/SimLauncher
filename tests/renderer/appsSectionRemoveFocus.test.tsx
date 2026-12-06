@@ -189,6 +189,13 @@ describe('AppsSection: removing one of two custom apps from the keyboard (#1007)
 
     await press(button)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    // #1047: a yes/no question, so Keep App is the one way out (no extra Cancel).
+    expect(
+      Array.from(
+        document.querySelectorAll('[role="alertdialog"] button'),
+        (dialogAction) => dialogAction.textContent
+      )
+    ).toEqual(['Remove App', 'Keep App'])
 
     await press(dialogButton('Remove App'))
 

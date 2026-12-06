@@ -542,14 +542,12 @@ function AppContent() {
         title="Discard changes?"
         message="This reverts all unsaved changes across Settings and any open profile editor. This can't be undone."
         saveLabel="Discard Changes"
-        discardLabel="Keep Editing"
+        cancelLabel="Keep Editing"
         saveClassName="danger-action"
-        discardClassName="neutral-action"
         onSave={() => {
           setDiscardConfirmOpen(false)
           void handleDiscardAll('revert')
         }}
-        onDiscard={() => setDiscardConfirmOpen(false)}
         onCancel={() => setDiscardConfirmOpen(false)}
       />
 

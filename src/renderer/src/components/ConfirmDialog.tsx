@@ -7,7 +7,13 @@ interface ConfirmDialogProps {
   title: string
   message: string
   onSave: () => void
-  onDiscard: () => void
+  /**
+   * The middle choice of a three-way dialog (save, discard, stay). Leave it out
+   * for a yes/no question: the dialog then draws only Save and Cancel, so it
+   * never shows two buttons that do the same thing (#1047). `discardLabel` and
+   * `discardClassName` apply only when it is given.
+   */
+  onDiscard?: () => void
   onCancel: () => void
   saveLabel?: string
   discardLabel?: string
@@ -99,13 +105,15 @@ export function ConfirmDialog({
           </button>
 
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onDiscard}
-              className={`${discardClassName} action-hover-scale flex-1 cursor-pointer rounded-xl py-3 text-sm font-semibold`}
-            >
-              {discardLabel}
-            </button>
+            {onDiscard && (
+              <button
+                type="button"
+                onClick={onDiscard}
+                className={`${discardClassName} action-hover-scale flex-1 cursor-pointer rounded-xl py-3 text-sm font-semibold`}
+              >
+                {discardLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={onCancel}
