@@ -593,3 +593,43 @@ test('a rejected custom-slot value is NOT preserved, by design for now (#915)', 
   expect(result.dropped).toEqual([{ field: 'appPaths', key: 'customapp1', reason: 'not-an-exe' }])
   expect(result.settings.appPaths).toEqual({})
 })
+
+// #861: arguments share one character rule with the new game arguments.
+// Settings sends EVERY slot's arguments on every save, even a theme change, and
+// a rejected custom-slot value is erased rather than restored (#915). So a tab
+// that already worked as a separator must be normalized, never rejected, or an
+// unrelated save deletes someone's working arguments.
+const TAB = String.fromCharCode(9)
+const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b)
+const RIGHT_TO_LEFT_OVERRIDE = String.fromCharCode(0x202e)
+
+test('a custom-slot argument with a tab survives a theme-only save (#861)', async () => {
+  await loadConfigModule()
+
+  const result = await invokeSaveSettings({
+    themeMode: 'dark',
+    appArgs: { customapp1: `--fullscreen${TAB}--vr` },
+    customSlots: 1
+  })
+
+  expect(result.dropped).toEqual([])
+  expect(result.settings.appArgs).toEqual({ customapp1: '--fullscreen --vr' })
+})
+
+test('an argument with an invisible character is reported as such, and the stored one kept (#861)', async () => {
+  await loadConfigModule()
+
+  await invokeSaveSettings({ appArgs: { simhub: '-dx11' }, customSlots: 1 })
+
+  for (const invisible of [ZERO_WIDTH_SPACE, RIGHT_TO_LEFT_OVERRIDE]) {
+    const result = await invokeSaveSettings({
+      appArgs: { simhub: `-dx11${invisible}` },
+      customSlots: 1
+    })
+
+    expect(result.dropped).toEqual([
+      { field: 'appArgs', key: 'simhub', reason: 'invalid-character' }
+    ])
+    expect(result.settings.appArgs).toEqual({ simhub: '-dx11' })
+  }
+})

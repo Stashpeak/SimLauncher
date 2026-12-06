@@ -482,3 +482,41 @@ test('sanitizeImportedConfig sanitizes profile sets and tracked process paths', 
     }
   })
 })
+
+// #861: game arguments live on each profile, in both profile shapes, and go
+// through the same rule as app arguments. This is the one whitelist behind
+// save-profile, save-profiles, import and export, so a field it does not name
+// never survives any of them.
+test('sanitizeImportedConfig keeps game arguments on each profile, normalized, and drops rejected ones', async () => {
+  const { sanitizeImportedConfig } = await loadStoreModule()
+  const tab = String.fromCharCode(9)
+  const rightToLeftOverride = String.fromCharCode(0x202e)
+
+  const sanitized = sanitizeImportedConfig({
+    profiles: {
+      lmu: {
+        activeProfileId: 'vr',
+        profiles: [
+          { id: 'vr', name: 'VR', gameArgs: `+XR${tab}-fps 90` },
+          { id: 'monitor', name: 'Monitor', gameArgs: '' },
+          { id: 'spoof', name: 'Spoof', gameArgs: `+XR${rightToLeftOverride}` },
+          { id: 'long', name: 'Long', gameArgs: 'x'.repeat(501) }
+        ]
+      },
+      ac: { gameArgs: '-vr' }
+    }
+  })
+
+  expect(sanitized.profiles).toEqual({
+    lmu: {
+      activeProfileId: 'vr',
+      profiles: [
+        { id: 'vr', name: 'VR', gameArgs: '+XR -fps 90' },
+        { id: 'monitor', name: 'Monitor' },
+        { id: 'spoof', name: 'Spoof' },
+        { id: 'long', name: 'Long' }
+      ]
+    },
+    ac: { gameArgs: '-vr' }
+  })
+})

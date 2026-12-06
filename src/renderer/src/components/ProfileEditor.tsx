@@ -136,10 +136,12 @@ export function ProfileEditor(props: ProfileEditorProps): ReactNode {
 
         <ProfileBehaviorSection
           launchAutomatically={editor.launchAutomatically}
+          gameArgs={editor.gameArgs}
           gamePosition={editor.gamePosition}
           trackingEnabled={editor.trackingEnabled}
           closeAppsOnGameExit={editor.closeAppsOnGameExit}
           onLaunchAutomaticallyChange={editor.setLaunchAutomatically}
+          onGameArgsChange={editor.setGameArgs}
           onGamePositionChange={editor.setGamePosition}
           onTrackingEnabledChange={editor.setTrackingEnabled}
           onCloseAppsOnGameExitChange={editor.setCloseAppsOnGameExit}

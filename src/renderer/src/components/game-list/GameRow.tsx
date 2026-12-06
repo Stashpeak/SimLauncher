@@ -25,6 +25,7 @@ import {
 import { formatKillFailures } from '../../lib/killFailures'
 import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsentPrompts'
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
+import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
 import { useGameProfile } from '../../hooks/useGameProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
 import { useEditorHandOff } from '../../hooks/useEditorHandOff'
@@ -495,10 +496,14 @@ export function GameRow({
       // so it's no longer a discard-on-close candidate (#453).
       pendingNewProfileRef.current = null
       closeProfileMenu(true)
+      // Folded into this one toast, never a second: both would write the same
+      // live region in one turn and a screen reader would read only the last.
+      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, nextProfile, game)
+      const switchMessage = switchWarning || `Switched to ${nextProfile.name}`
       notify(
-        switchWarning || `Switched to ${nextProfile.name}`,
+        gameArgsNote ? `${switchMessage.replace(/\.?$/, '.')} ${gameArgsNote}` : switchMessage,
         switchWarning ? 'warn' : 'success',
-        switchWarning ? 5000 : undefined
+        switchWarning || gameArgsNote ? 5000 : undefined
       )
     } catch (err) {
       onLaunchEnd(game.key, 0)

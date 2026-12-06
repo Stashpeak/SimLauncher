@@ -1,6 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import type { GamePosition } from '../../lib/config'
 import { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } from '../../../../shared/domain/autoCloseTiming'
+import { GameArgsField } from './GameArgsField'
 import { ProfileToggleRow } from './ProfileToggleRow'
 import { TRACKING_OFF, TRACKING_ON, TRACKING_REQUIRED, type RowCopy } from './trackingCopy'
 
@@ -22,10 +23,12 @@ const AUTO_CLOSE: RowCopy = {
 
 interface ProfileBehaviorSectionProps {
   launchAutomatically: boolean
+  gameArgs: string
   gamePosition: GamePosition
   trackingEnabled: boolean
   closeAppsOnGameExit: boolean
   onLaunchAutomaticallyChange: Dispatch<SetStateAction<boolean>>
+  onGameArgsChange: (value: string) => void
   onGamePositionChange: Dispatch<SetStateAction<GamePosition>>
   onTrackingEnabledChange: Dispatch<SetStateAction<boolean>>
   onCloseAppsOnGameExitChange: Dispatch<SetStateAction<boolean>>
@@ -38,10 +41,12 @@ const GAME_POSITION_OPTIONS: { value: GamePosition; label: string }[] = [
 
 export function ProfileBehaviorSection({
   launchAutomatically,
+  gameArgs,
   gamePosition,
   trackingEnabled,
   closeAppsOnGameExit,
   onLaunchAutomaticallyChange,
+  onGameArgsChange,
   onGamePositionChange,
   onTrackingEnabledChange,
   onCloseAppsOnGameExitChange
@@ -102,6 +107,7 @@ export function ProfileBehaviorSection({
           </div>
         </div>
       </div>
+      <GameArgsField value={gameArgs} enabled={launchAutomatically} onChange={onGameArgsChange} />
     </div>
   )
 }

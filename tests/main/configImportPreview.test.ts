@@ -103,7 +103,7 @@ beforeEach(() => {
 })
 
 test('buildImportPreviewSummary exposes only sanitized executable paths and custom args', async () => {
-  const { buildImportPreviewSummary } = await loadConfigModule()
+  const { buildImportPreviewSummary } = await import('../../src/main/ipc/importPreview')
   const summary = buildImportPreviewSummary(
     {
       gamePaths: { ac: 'C:/Games/AssettoCorsa.exe', unknown: 'C:/Games/Unknown.exe' },
@@ -142,6 +142,48 @@ test('buildImportPreviewSummary exposes only sanitized executable paths and cust
   expect(summary.trackedProcessPaths).toEqual([{ key: 'ac/Default', path: 'C:/Tools/SimHub.exe' }])
   expect(summary.droppedCount).toBe(3)
   expect(summary.warnings).toHaveLength(1)
+})
+
+// #861: game arguments live on the profile, so the preview lists them per
+// profile, in both shapes an import can carry, and the dropped count sees a
+// rejected one. Blank is "no arguments", not an entry.
+test('buildImportPreviewSummary lists the game arguments of every profile and counts dropped ones (#861)', async () => {
+  const { buildImportPreviewSummary } = await import('../../src/main/ipc/importPreview')
+  const summary = buildImportPreviewSummary(
+    {
+      profiles: {
+        lmu: {
+          activeProfileId: 'vr',
+          profiles: [
+            { id: 'vr', name: 'VR', gameArgs: '+XR' },
+            { id: 'monitor', name: 'Monitor', gameArgs: '   ' },
+            { id: 'broken', name: 'Broken', gameArgs: 42 }
+          ]
+        },
+        ac: { gameArgs: '-vr' }
+      }
+    },
+    {
+      profiles: {
+        lmu: {
+          activeProfileId: 'vr',
+          profiles: [
+            { id: 'vr', name: 'VR', gameArgs: '+XR' },
+            { id: 'monitor', name: 'Monitor' },
+            { id: 'broken', name: 'Broken' }
+          ]
+        },
+        ac: { gameArgs: '-vr' }
+      }
+    }
+  )
+
+  expect(summary.gameArgs).toEqual([
+    { key: 'lmu/VR', args: '+XR' },
+    { key: 'ac', args: '-vr' }
+  ])
+  // The non-string value is the only drop; the blank one is not an entry.
+  expect(summary.droppedCount).toBe(1)
 })
 
 test('preview-import-config returns a token and stores pending import', async () => {

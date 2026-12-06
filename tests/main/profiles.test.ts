@@ -296,3 +296,50 @@ test('getProfileLaunchEntryId is case-insensitive for the executable path', () =
     getProfileLaunchEntryId({ key: 'customapp1', path: 'c:/Tools/shared utility.exe' })
   )
 })
+
+// #861: the game's arguments are taken from the profile the entries are built
+// for, by key, and travel on the game entry only.
+test('the game entry carries the profile game arguments, and only the game entry', () => {
+  seedProfile({ gameArgs: '+XR' })
+  storeData.appPaths = {
+    simhub: 'C:/Tools/SimHub.exe',
+    // #357: a slot may point at the game exe; it is still a utility and gets
+    // nothing from the profile's game arguments.
+    crewchief: 'C:/Games/iRacingUI.exe'
+  }
+
+  const entries = buildActiveProfileLaunchEntries('iracing')
+
+  expect(entries).toEqual([
+    { key: 'iracing', path: 'C:/Games/iRacingUI.exe', args: '+XR' },
+    { key: 'simhub', path: 'C:/Tools/SimHub.exe' },
+    { key: 'crewchief', path: 'C:/Games/iRacingUI.exe' }
+  ])
+})
+
+test('a named launch uses the arguments of the profile it names (#861)', () => {
+  seedProfile({ gameArgs: '+XR' })
+  const profileSet = (storeData.profiles as Record<string, { profiles: unknown[] }>).iracing
+  profileSet.profiles.push({ id: 'p2', name: 'Monitor', utilities: [], gameArgs: '-windowed' })
+
+  expect(buildNamedProfileLaunchEntries('iracing', 'p2')[0]).toEqual({
+    key: 'iracing',
+    path: 'C:/Games/iRacingUI.exe',
+    args: '-windowed'
+  })
+})
+
+test('no game arguments means no args field, so nothing extra reaches argv (#861)', () => {
+  seedProfile({ gameArgs: '   ' })
+
+  expect(buildActiveProfileLaunchEntries('iracing')[0]).toEqual({
+    key: 'iracing',
+    path: 'C:/Games/iRacingUI.exe'
+  })
+})
+
+test('the arguments are not part of a launch entry identity (#861)', () => {
+  expect(
+    getProfileLaunchEntryId({ key: 'iracing', path: 'C:/Games/iRacingUI.exe', args: '+XR' })
+  ).toBe(getProfileLaunchEntryId({ key: 'iracing', path: 'C:/Games/iRacingUI.exe' }))
+})

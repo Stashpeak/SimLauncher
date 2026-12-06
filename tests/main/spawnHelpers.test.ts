@@ -58,6 +58,16 @@ test('normalizeLaunchInput passes {key, path} entries through unchanged', async 
   ).toEqual({ key: 'customapp2', path: 'C:/Tools/Overlay.exe' })
 })
 
+// The input is rebuilt rather than passed through, so a field it does not copy
+// is lost: the game's arguments ride on the entry (#861).
+test('normalizeLaunchInput keeps the game arguments on a {key, path} entry (#861)', async () => {
+  const { normalizeLaunchInput } = await loadSpawnModule()
+
+  expect(
+    normalizeLaunchInput({ key: 'lmu', path: 'C:/Games/LMU.exe', args: '+XR' }, 'lmu')
+  ).toEqual({ key: 'lmu', path: 'C:/Games/LMU.exe', args: '+XR' })
+})
+
 // The key drives both per-slot launch args (#357) and the isGame flag on the
 // running-process entry, which in turn feeds kill exclusion — a wrong key here
 // means a profile switch could treat the running sim as a closable utility.

@@ -26,6 +26,11 @@ export interface Profile {
   [key: string]: unknown
   utilities?: ProfileUtility[]
   launchAutomatically?: boolean
+  // Extra command-line arguments for the game itself, on the profile rather
+  // than the game, so a VR flag does not follow the player into their monitor
+  // profile (#861). Stored normalized (src/shared/launchArgs.ts); absent when
+  // empty. Kept while `launchAutomatically` is off, but not passed then.
+  gameArgs?: string
   gamePosition?: GamePosition
   trackingEnabled?: boolean
   // Opt-in auto-close of this profile's companions when the game exits (#204).

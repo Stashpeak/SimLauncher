@@ -27,6 +27,11 @@ import { syncProfileUtilitiesWithSettings } from '../lib/profileEditorSettingsSy
 import { formatSkippedLaunchEntries } from '../lib/skippedLaunchEntries'
 import { getProfileSavedToast } from '../lib/secondaryCompanionOverlap'
 import { getExePathRejectReason } from '../../../shared/path'
+import {
+  MAX_LAUNCH_ARGS_LENGTH,
+  getLaunchArgsRejectReason,
+  normalizeLaunchArgs
+} from '../../../shared/launchArgs'
 
 export interface ProfileEditorProps {
   gameKey: string
@@ -64,6 +69,8 @@ export interface UseProfileEditorResult {
   dropTarget: { id: string; placement: 'before' | 'after' } | null
   launchAutomatically: boolean
   setLaunchAutomatically: Dispatch<SetStateAction<boolean>>
+  gameArgs: string
+  setGameArgs: Dispatch<SetStateAction<string>>
   gamePosition: GamePosition
   setGamePosition: Dispatch<SetStateAction<GamePosition>>
   trackingEnabled: boolean
@@ -150,6 +157,8 @@ export function useProfileEditor({
     placement: 'before' | 'after'
   } | null>(null)
   const [launchAutomatically, setLaunchAutomatically] = useState(true)
+  // As typed; normalized on save and for dirty tracking (#861).
+  const [gameArgs, setGameArgs] = useState('')
   const [gamePosition, setGamePosition] = useState<GamePosition>('first')
   const [trackingEnabled, setTrackingEnabled] = useState(true)
   // Default OFF, unlike every other profile toggle: this one closes the user's
@@ -202,6 +211,7 @@ export function useProfileEditor({
       setProfileUtilities(normalizeProfileUtilities(profile, resolvedUtilities))
       // Default auto-launch to true unless explicitly disabled
       setLaunchAutomatically(profile.launchAutomatically !== false)
+      setGameArgs(typeof profile.gameArgs === 'string' ? profile.gameArgs : '')
       // Anything other than an explicit 'last' means game-first (#471)
       setGamePosition(profile.gamePosition === 'last' ? 'last' : 'first')
       setTrackingEnabled(profile.trackingEnabled !== false)
@@ -283,6 +293,8 @@ export function useProfileEditor({
           .map((u) => ({ id: u.id, enabled: false }))
       ],
       launchAutomatically,
+      // Normalized, so a trailing space typed and deleted again reads clean.
+      gameArgs: normalizeLaunchArgs(gameArgs),
       gamePosition,
       trackingEnabled,
       closeAppsOnGameExit,
@@ -294,6 +306,7 @@ export function useProfileEditor({
       profileName,
       profileUtilities,
       launchAutomatically,
+      gameArgs,
       gamePosition,
       trackingEnabled,
       closeAppsOnGameExit,
@@ -473,7 +486,10 @@ export function useProfileEditor({
   // the rule main would apply, so nothing is written and the value stays on
   // screen to be corrected. Blank rows are not entries; they are filtered out
   // at save, as before. Wording matches the settings save bar (#669).
-  const getTrackedProcessPathsWarning = (): string | null => {
+  //
+  // Game arguments get the same treatment for the same reason (#861): the
+  // sanitizer drops a rejected value and `save-profile` says nothing.
+  const getSaveRefusal = (): string | null => {
     const rejected = trackedProcessPaths.flatMap((processPath, index) => {
       if (processPath.trim().length === 0) return []
       const reason = getExePathRejectReason(processPath)
@@ -481,6 +497,14 @@ export function useProfileEditor({
       const detail = reason === 'too-long' ? 'path is too long' : 'must be an .exe path'
       return [`Secondary executable ${index + 1} (${detail})`]
     })
+    const gameArgsReason = getLaunchArgsRejectReason(gameArgs)
+    if (gameArgsReason) {
+      const detail =
+        gameArgsReason === 'too-long'
+          ? `longer than ${MAX_LAUNCH_ARGS_LENGTH} characters`
+          : 'contain an invisible character'
+      rejected.push(`Game launch arguments (${detail})`)
+    }
 
     return rejected.length > 0 ? `Not saved: ${rejected.join(', ')}` : null
   }
@@ -567,11 +591,13 @@ export function useProfileEditor({
     }
   }, [isDirty, executeLaunch, setShowLaunchConfirm])
 
-  const handleSave = async (shouldLaunch = false): Promise<boolean> => {
-    if (shouldLaunch) setShowLaunchConfirm(false)
-    const trackedProcessPathsWarning = getTrackedProcessPathsWarning()
-    if (trackedProcessPathsWarning) {
-      notify(trackedProcessPathsWarning, 'warn')
+  // The one write behind both save paths. They used to build the profile twice,
+  // which is how a new field gets saved by one and silently lost by the other
+  // (#861 adds `gameArgs`).
+  const persistProfile = async (): Promise<boolean> => {
+    const saveRefusal = getSaveRefusal()
+    if (saveRefusal) {
+      notify(saveRefusal, 'warn')
       return false
     }
     try {
@@ -596,6 +622,10 @@ export function useProfileEditor({
           enabled: utility.enabled
         })),
         launchAutomatically,
+        // Written even when empty: the spread above would otherwise bring the
+        // stored value back after the user cleared the field. The store drops
+        // an empty one.
+        gameArgs: normalizeLaunchArgs(gameArgs),
         gamePosition,
         trackingEnabled,
         closeAppsOnGameExit,
@@ -615,76 +645,33 @@ export function useProfileEditor({
       await onProfilesChanged()
       resetDirty()
       onProfileCommitted?.()
-
       notifyProfileSaved()
-
-      if (shouldLaunch) {
-        executeLaunch()
-      } else {
-        onClose()
-      }
       return true
     } catch (err) {
       console.error('Failed to save profile', err)
       notify('Failed to save profile', 'error')
       return false
     }
+  }
+
+  const handleSave = async (shouldLaunch = false): Promise<boolean> => {
+    if (shouldLaunch) setShowLaunchConfirm(false)
+    if (!(await persistProfile())) {
+      return false
+    }
+
+    if (shouldLaunch) {
+      executeLaunch()
+    } else {
+      onClose()
+    }
+    return true
   }
 
   // Saves the current profile without closing the editor. Used by the
   // "Save & Create New" path so the editor can stay open and reload onto
   // the newly created profile.
-  const handleSaveOnly = async (): Promise<boolean> => {
-    const trackedProcessPathsWarning = getTrackedProcessPathsWarning()
-    if (trackedProcessPathsWarning) {
-      notify(trackedProcessPathsWarning, 'warn')
-      return false
-    }
-    try {
-      const allProfiles = await getProfiles()
-      const profileSet = normalizeGameProfileSet(
-        allProfiles[gameKey] as Profiles[string] | undefined
-      )
-      const activeProfile =
-        profileSet.profiles.find((profile) => profile.id === activeProfileId) ||
-        getActiveGameProfile(profileSet)
-      const normalizedProfileName = profileName.trim() || activeProfile.name
-
-      const updatedProfile = {
-        ...activeProfile,
-        name: normalizedProfileName,
-        utilities: profileUtilities.map((utility) => ({
-          id: utility.id,
-          enabled: utility.enabled
-        })),
-        launchAutomatically,
-        gamePosition,
-        trackingEnabled,
-        closeAppsOnGameExit,
-        killControlsEnabled,
-        relaunchControlsEnabled,
-        trackedProcessPaths: trackedProcessPaths.filter(
-          (processPath) => processPath.trim().length > 0
-        )
-      }
-
-      await saveProfile(gameKey, {
-        activeProfileId: updatedProfile.id,
-        profiles: profileSet.profiles.map((profile) =>
-          profile.id === updatedProfile.id ? updatedProfile : profile
-        )
-      })
-      await onProfilesChanged()
-      resetDirty()
-      onProfileCommitted?.()
-      notifyProfileSaved()
-      return true
-    } catch (err) {
-      console.error('Failed to save profile', err)
-      notify('Failed to save profile', 'error')
-      return false
-    }
-  }
+  const handleSaveOnly = persistProfile
 
   const handleDiscardAndLaunch = () => {
     executeLaunch()
@@ -765,6 +752,8 @@ export function useProfileEditor({
     dropTarget,
     launchAutomatically,
     setLaunchAutomatically,
+    gameArgs,
+    setGameArgs,
     gamePosition,
     setGamePosition,
     trackingEnabled,

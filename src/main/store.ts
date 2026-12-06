@@ -6,6 +6,11 @@ import Store from 'electron-store'
 import { BUILT_IN_UTILITY_KEYS, KNOWN_GAME_KEYS } from '../shared/domain/registries'
 import { MAX_CUSTOM_SLOTS, getCustomSlotNumberFromKey } from '../shared/domain/slots'
 import {
+  getLaunchArgsRejectReason,
+  getStorableLaunchArgs,
+  type LaunchArgsRejectReason
+} from '../shared/launchArgs'
+import {
   getExePathRejectReason,
   normalizeConfiguredExePath,
   type ExePathRejectReason
@@ -26,7 +31,6 @@ export const MAX_ZOOM_FACTOR = 3.0
 export const MAX_CONFIG_IMPORT_BYTES = 1_000_000
 
 const MAX_CONFIG_STRING_LENGTH = 100
-const MAX_CONFIG_ARGS_LENGTH = 500
 const MAX_ACCENT_PRESET_LENGTH = 50
 const MAX_PROFILE_COUNT_PER_GAME = 20
 const MAX_TRACKED_PROCESS_PATHS = 50
@@ -496,7 +500,9 @@ function sanitizeArgsRecord(value: unknown, allowedKeys: Set<string>) {
   const safeRecord: Record<string, string> = {}
 
   getSafeObjectEntries(value).forEach(([key, entry]) => {
-    const safeArgs = getSafeString(entry, MAX_CONFIG_ARGS_LENGTH)
+    // The shared rule (#861): separators become spaces, invisible characters
+    // and over-length values are rejected, and the editor checks the same.
+    const safeArgs = getStorableLaunchArgs(entry)
 
     if (allowedKeys.has(key) && safeArgs) {
       safeRecord[key] = safeArgs
@@ -580,6 +586,14 @@ function sanitizeProfileFields(profile: Record<string, unknown>, utilityKeys: Se
   // corrupted) is stripped so readers fall back to game-first (#471).
   if (profile.gamePosition === 'first' || profile.gamePosition === 'last') {
     safeProfile.gamePosition = profile.gamePosition
+  }
+
+  // Dropped silently when rejected: `save-profile` reports nothing back, so the
+  // profile editor refusing the save on the same rule is the guard (#861), and
+  // the import preview counts a dropped one.
+  const gameArgs = getStorableLaunchArgs(profile.gameArgs)
+  if (gameArgs) {
+    safeProfile.gameArgs = gameArgs
   }
 
   const utilities = sanitizeProfileUtilities(profile.utilities, utilityKeys)
@@ -877,10 +891,10 @@ export type DroppedSettingsRecordField = 'gamePaths' | 'appPaths' | 'appNames' |
 /**
  * Why the sanitizer rejected the value — the renderer picks the warning text
  * from this, so it must reflect the check that actually failed (a legit .exe
- * path can be rejected purely for length). Same union as the shared rule
- * produces, under the name the settings save path has always imported.
+ * path can be rejected purely for length). The two shared rules' unions, path
+ * and arguments, under the name the settings save path has always imported.
  */
-export type DroppedSettingsReason = ExePathRejectReason
+export type DroppedSettingsReason = ExePathRejectReason | LaunchArgsRejectReason
 
 export interface DroppedSettingsEntry {
   field: DroppedSettingsRecordField
@@ -943,14 +957,13 @@ export function getDroppedSettingsEntries(patch: Record<string, unknown>): Dropp
 
   checkRecord('gamePaths', KNOWN_GAME_KEYS, getExePathRejectReason)
   checkRecord('appPaths', utilityKeys, getExePathRejectReason)
-  // Names/args have a single sanitizer rule (the length cap), so any rejection
-  // of a non-empty value is 'too-long'.
+  // Names have a single sanitizer rule (the length cap), so any rejection of a
+  // non-empty name is 'too-long'. Arguments also reject invisible characters
+  // since #861, and say which.
   checkRecord('appNames', utilityKeys, (value) =>
     getSafeString(value, MAX_CONFIG_STRING_LENGTH) !== undefined ? null : 'too-long'
   )
-  checkRecord('appArgs', utilityKeys, (value) =>
-    getSafeString(value, MAX_CONFIG_ARGS_LENGTH) !== undefined ? null : 'too-long'
-  )
+  checkRecord('appArgs', utilityKeys, getLaunchArgsRejectReason)
 
   return dropped
 }
