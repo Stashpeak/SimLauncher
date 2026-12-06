@@ -23,6 +23,11 @@ import {
   unclosedProcesses,
   getUnclosedProcessKey
 } from './state'
+import {
+  createLaunchedGameGuard,
+  getConfiguredGameExePaths,
+  getConfiguredSecondaryMatcher
+} from './gameIdentity'
 import { publishRunningApps } from './running'
 import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
 import type {
@@ -490,23 +495,6 @@ export async function finalizeKillAttempts(
   }
 }
 
-// Normalized full paths of every configured game executable, across all
-// profiles. A game must NEVER be a kill target — not via a companion target, and
-// not via a runningProcesses entry whose cached isGame flag is unreliable (the
-// same exe launched under a non-owning profile is recorded isGame=false). Match
-// by full PATH, not basename: two games — or a game and a utility — can share a
-// basename, and a basename filter would wrongly drop legitimate companions (#519).
-function getConfiguredGameExePaths(): Set<string> {
-  const gamePaths = getStoredStringRecord('gamePaths')
-  const gameExePaths = new Set<string>()
-  Object.values(gamePaths || {}).forEach((gamePath) => {
-    if (isValidExePath(gamePath)) {
-      gameExePaths.add(normalizePathForComparison(gamePath))
-    }
-  })
-  return gameExePaths
-}
-
 interface CompanionTarget {
   processName: string
   appPath: string
@@ -567,6 +555,7 @@ function getProfileCompanionTargets(gameKey?: string) {
   const companionTargets = new Map<string, CompanionTarget>()
 
   const gameExePaths = getConfiguredGameExePaths()
+  const isConfiguredSecondary = getConfiguredSecondaryMatcher()
 
   // Record `profileGameKey` as an owner of `key`, creating the target on first
   // sight. Never overwrites: a repeated key means another profile configures the
@@ -602,13 +591,18 @@ function getProfileCompanionTargets(gameKey?: string) {
       return
     }
 
-    // The hardcoded list is curated utility process names — never a game — so it
-    // needs no game filtering. Only the path-based tracked companions can name a
-    // game exe, and those are excluded by full path below.
+    // The hardcoded list is curated utility process names, never a configured
+    // game path, so it needs no game-path filtering. It does need the secondary
+    // rule: a `/IM` kill reaches every process with that image name, including
+    // one a profile lists under "Secondary executables to watch", which is the
+    // game (#932).
     Object.entries(UTILITY_COMPANION_PROCESS_NAMES).forEach(([utilityKey, processNames]) => {
       if (isUtilityEnabled(profile, utilityKey)) {
         processNames.forEach((processName) => {
           const normalizedProcessName = processName.toLowerCase()
+          if (isConfiguredSecondary(normalizedProcessName)) {
+            return
+          }
           addOwner(
             companionTargetNameKey(normalizedProcessName),
             { processName: normalizedProcessName, appPath: processName, scope: 'name' },
@@ -620,18 +614,29 @@ function getProfileCompanionTargets(gameKey?: string) {
 
     getProfileTrackablePaths(profileGameKey, profile, appPaths, gamePaths).forEach(
       (processPath) => {
-        // A secondary configured by image NAME is tracked and awaited, never
-        // closed (#929). The only thing that asks the user for one is the
-        // phantom-exit warning, and what it asks for is the process a launcher
-        // stub handed off to: the GAME, under a name we do not have as a game
-        // path. Close Apps promises never to close the game, so the entry is
-        // surfaced by the poll and honoured by auto-close (`getSecondaryGamePaths`)
-        // and stops here. A companion the user wants under Close Apps is
-        // configured by path, which is also what keeps this from `/IM`-killing
-        // every same-named process on the machine (#677). That a PATH-scoped
-        // secondary is still a target is the older half of the same ambiguity,
-        // and unifying the two shapes is #444.
+        // A bare image name is tracked and awaited, never closed. Two kinds reach
+        // here. A secondary typed by name is the game (the secondary check below
+        // would refuse it anyway). The other is a companion typed into Apps as a
+        // bare name (`Overlay.exe`), which only gets this far when the file
+        // happens to sit in SimLauncher's working directory.
+        //
+        // Decided on #932 (2026-10-11, point 2): no change, it stays tracked and
+        // is never closed. The options that were rejected, so a later change
+        // starts from the reasons:
+        // - A, close it by name: `/IM` reaches every same-named process on the
+        //   machine, which is why #677 confined name kills to the curated list.
+        // - B, decide by origin for utilities too: two rules for one shape.
+        // - C, refuse the shape at save: breaks the rare setup that works today
+        //   by accident. Browse always stores a full path, so a bare name only
+        //   ever comes from typing.
         if (!isPathScopedExe(processPath)) {
+          return
+        }
+        // Everything under "Secondary executables to watch" is the game, so it
+        // is never a target, path or name (#932, point 1). Before this, a
+        // secondary stored as a full path was closed unless it equalled a
+        // configured game path, and that is exactly what Browse stores.
+        if (isConfiguredSecondary(processPath)) {
           return
         }
         if (gameExePaths.has(normalizePathForComparison(processPath))) {
@@ -833,7 +838,7 @@ async function closeLaunchedApps(
   releaseHeldGames: () => void
 ): Promise<KillResult> {
   const { processNames } = await readRunningProcessNames()
-  const gameExePaths = getConfiguredGameExePaths()
+  const isGameProcess = createLaunchedGameGuard()
   const companionTargets = getProfileCompanionTargets(gameKey)
   // Thunks, not promises. A `killProcessTree(...)` expression starts the kill
   // the moment it is evaluated, so building the list eagerly would force-kill
@@ -851,7 +856,7 @@ async function closeLaunchedApps(
     // Never terminate a configured game. The isGame flag alone is not enough:
     // the same exe launched under a non-owning profile is recorded isGame=false,
     // so the all-profiles close would otherwise kill it (#519).
-    if (appProcess.isGame || gameExePaths.has(normalizePathForComparison(appPath))) {
+    if (isGameProcess(appProcess)) {
       return
     }
 
@@ -970,7 +975,7 @@ export function getClosableLaunchedAppGameKeys(
   isPathRunning: (appPath: string) => boolean
 ): Set<string> {
   const closableGameKeys = new Set<string>()
-  const gameExePaths = getConfiguredGameExePaths()
+  const isGameProcess = createLaunchedGameGuard()
   // What a launch of ours already accounts for. A companion SimLauncher started
   // as part of one profile belongs to THAT profile, so the configured-target
   // pass below must not hand it to every other profile that merely lists the
@@ -985,7 +990,7 @@ export function getClosableLaunchedAppGameKeys(
   const companionTargets = Array.from(getProfileCompanionTargets().values())
 
   for (const appProcess of runningProcesses.values()) {
-    if (appProcess.isGame || gameExePaths.has(normalizePathForComparison(appProcess.path))) {
+    if (isGameProcess(appProcess)) {
       continue
     }
     if (!isPathRunning(appProcess.path)) {

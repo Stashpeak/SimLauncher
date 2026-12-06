@@ -11,6 +11,8 @@ export type RunningApp = {
   path: string
   name: string
   gameKey: string
+  /** The game itself, or one of its companions. Decided by main (#874, #946). */
+  role: 'game' | 'companion'
   warning?: string
   elevated?: boolean
   tracked?: boolean

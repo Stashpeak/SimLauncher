@@ -74,6 +74,12 @@ export interface RunningApp {
   path: string
   name: string
   gameKey: string
+  /**
+   * `game` for the game itself in any form (what was launched as the game, the
+   * configured game path, a "Secondary executables to watch" entry), otherwise
+   * `companion`. Decided by main, which knows what it launched (#874, #946).
+   */
+  role: 'game' | 'companion'
   /** True when the process path matches a configured tracked-process entry for the game. */
   tracked?: boolean
   /** Human-readable warning set when process name detection heuristics are uncertain. */

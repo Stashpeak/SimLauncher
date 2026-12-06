@@ -810,7 +810,19 @@ async function loadProcessModules() {
         gamePaths: Record<string, string> | undefined
       ) => [
         ...(gamePaths?.[gameKey] ? [gamePaths[gameKey]] : []),
-        ...Object.values(appPaths || {}),
+        // Every configured app path for a profile that says nothing about its
+        // utilities, which is how most fixtures here are written. A profile
+        // with a `utilities` list gets only the ones it enables, as in
+        // production: the tests that need a companion owned by ONE profile use
+        // that, since "Secondary executables to watch" no longer makes an
+        // entry a Close Apps target (#932).
+        ...Object.entries(appPaths || {})
+          .filter(
+            ([utilityKey]) =>
+              !Array.isArray((profile as { utilities?: unknown } | undefined)?.utilities) ||
+              profilesMock.isUtilityEnabled(profile, utilityKey)
+          )
+          .map(([, appPath]) => appPath),
         ...(profile?.trackedProcessPaths || [])
       ]
     )
@@ -3744,6 +3756,7 @@ test('killLaunchedApps explains no-op closes when only wrapper mismatch warnings
     path: 'C:/Tools/Cheat Engine.exe',
     name: 'Cheat Engine.exe',
     gameKey: 'ac',
+    isGame: false,
     warning:
       'Cheat Engine.exe exited shortly after launch. If it starts another process with a different name, add that executable under tracked processes to prevent duplicate launches.'
   })
@@ -3764,6 +3777,7 @@ test('killLaunchedApps keeps generic no-op message for unrelated game wrapper wa
     path: 'C:/Tools/Cheat Engine.exe',
     name: 'Cheat Engine.exe',
     gameKey: 'ac',
+    isGame: false,
     warning:
       'Cheat Engine.exe exited shortly after launch. If it starts another process with a different name, add that executable under tracked processes to prevent duplicate launches.'
   })
@@ -4283,10 +4297,11 @@ test('a claimed companion stops being closable once it exits (#853)', async () =
 // as running (#853).
 test('a claimed companion stops being closable once the profile drops it (#853)', async () => {
   const { launchProfileApps, collectRunningAppsSnapshot } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: ['C:/Tools/SimHub.exe'] }]
+        profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'simhub', enabled: true }] }]
       }
     }
   })
@@ -4301,7 +4316,10 @@ test('a claimed companion stops being closable once the profile drops it (#853)'
   // The user removes it from the profile while it keeps running. Close Apps
   // builds its targets from the store, so it would no longer touch this app.
   storeData.profiles = {
-    ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+    ac: {
+      activeProfileId: 'default',
+      profiles: [{ id: 'default', name: 'Default', utilities: [] }]
+    }
   }
 
   expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
@@ -5025,14 +5043,19 @@ test('two profiles pointing at same-named exes in different folders close both (
   registerProcess(iracingOverlay, 'overlay.exe', '2222')
 
   const { killLaunchedApps } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5054,7 +5077,7 @@ test('two profiles pointing at same-named exes in different folders close both (
 // a bare entry has always reached running.ts and kill.ts here; the filter that
 // dropped it in production is pinned in profiles.test.ts. What is pinned here
 // is what the two consumers do with a bare entry once it arrives.
-test('a bare secondary exe name shows in the strip without buying an enumeration (#929)', async () => {
+test('a bare secondary exe name is surfaced as the game without buying an enumeration (#929, #946)', async () => {
   const { getRunningApps } = await loadProcessModulesWithStore({
     gamePaths: { ac: 'C:/Games/acs.exe' },
     profiles: {
@@ -5073,10 +5096,13 @@ test('a bare secondary exe name shows in the strip without buying an enumeration
 
   await expect(getRunningApps()).resolves.toEqual(
     expect.arrayContaining([
+      // The game under a name SimLauncher does not hold as a game path, so it
+      // lights the row's dot rather than drawing a companion chip (#946).
       expect.objectContaining({
         path: 'acs_real.exe',
         name: 'acs_real.exe',
         gameKey: 'ac',
+        role: 'game',
         tracked: true
       })
     ])
@@ -5146,6 +5172,172 @@ test('a bare secondary name equal to the game exe is never a Close Apps target (
   expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
   await killLaunchedApps('ac')
   expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])
+})
+
+// #932, decision of 2026-10-11, point 1: everything under "Secondary
+// executables to watch" is the game and is never a Close Apps target, path or
+// name. The hazard that settled it: AC set up the natural way, Content Manager
+// as the game path and the sim added with Browse, which stores a FULL path.
+// That path was a target because it was not a configured game path, so Close
+// Apps ended the race.
+test('a secondary stored as a full path is never a Close Apps target (#932)', async () => {
+  const contentManager = 'C:/Games/AC/Content Manager.exe'
+  const acs = 'C:/Games/AC/acs.exe'
+  // Content Manager runs too, so the row adopts the session and surfaces the
+  // secondary at all: what it is surfaced AS is half of the fix.
+  markExistingPath(contentManager)
+  registerProcess(contentManager, 'content manager.exe', '4141')
+  processNames.add('content manager.exe')
+  markExistingPath(acs)
+  registerProcess(acs, 'acs.exe', '4242')
+  processNames.add('acs.exe')
+  const { collectRunningAppsSnapshot, getRunningApps, killLaunchedApps } =
+    await loadProcessModulesWithStore({
+      gamePaths: { ac: contentManager },
+      profiles: {
+        ac: {
+          activeProfileId: 'default',
+          profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acs] }]
+        }
+      }
+    })
+
+  // The game, so the row lights its dot rather than drawing a companion chip
+  // for it (the full-path sibling of the bare-name case above).
+  await expect(getRunningApps()).resolves.toEqual(
+    expect.arrayContaining([expect.objectContaining({ path: acs, gameKey: 'ac', role: 'game' })])
+  )
+  expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
+  await killLaunchedApps('ac')
+  // The tray's Close Apps is the all-profiles close, and it holds too.
+  await killLaunchedApps()
+  expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])
+})
+
+// Held across profiles, the way a configured game path is (#519): one profile
+// listing an exe as its game must not leave it closable from another profile
+// that happens to list the same exe as a companion.
+test("another profile's companion is not closed when a profile lists it as a secondary (#932)", async () => {
+  const shared = 'C:/Games/iRacing/iRacingSim64DX11.exe'
+  markExistingPath(shared)
+  registerProcess(shared, 'iracingsim64dx11.exe', '5151')
+  processNames.add('iracingsim64dx11.exe')
+  const { collectRunningAppsSnapshot, killLaunchedApps } = await loadProcessModulesWithStore({
+    appPaths: { telemetry: shared },
+    profiles: {
+      ac: {
+        activeProfileId: 'default',
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'telemetry', enabled: true }] }
+        ]
+      },
+      iracing: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [shared] }]
+      }
+    }
+  })
+
+  // Nor is the action offered for it: the row reads this set to decide whether
+  // Close Apps may displace Launch (Codex P2 on #1094).
+  expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
+  await killLaunchedApps('ac')
+  await killLaunchedApps()
+  expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])
+})
+
+// A curated utility is closed by image name, and `/IM` reaches every process
+// with that name, so a secondary of the same name is protected from it too.
+test('a curated /IM target is skipped when a secondary carries its image name (#932)', async () => {
+  processNames.add('garage61 telemetry agent.exe')
+  const { killLaunchedApps } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: {
+        activeProfileId: 'default',
+        profiles: [
+          {
+            id: 'default',
+            name: 'Default',
+            utilities: [{ id: 'garage61', enabled: true }],
+            trackedProcessPaths: ['Garage61 telemetry agent.exe']
+          }
+        ]
+      }
+    }
+  })
+
+  await killLaunchedApps('ac')
+  expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])
+})
+
+// #932, point 2: a companion typed into Apps as a bare name (it only gets this
+// far when the file sits in SimLauncher's working directory) is unchanged. It
+// stays tracked and is never closed: closing it by name would `/IM` every
+// same-named process on the machine (#677). The reasons and the rejected
+// options live next to the branch in `getProfileCompanionTargets`.
+test('a companion typed into Apps as a bare name is tracked but never closed (#932)', async () => {
+  markExistingPath('C:/Games/acs.exe')
+  registerProcess('C:/Games/acs.exe', 'acs.exe', '77')
+  processNames.add('acs.exe')
+  processNames.add('overlay.exe')
+  const { collectRunningAppsSnapshot, getRunningApps, killLaunchedApps } =
+    await loadProcessModulesWithStore({
+      gamePaths: { ac: 'C:/Games/acs.exe' },
+      appPaths: { overlay: 'Overlay.exe' },
+      profiles: {
+        ac: {
+          activeProfileId: 'default',
+          profiles: [
+            { id: 'default', name: 'Default', utilities: [{ id: 'overlay', enabled: true }] }
+          ]
+        }
+      }
+    })
+
+  await expect(getRunningApps()).resolves.toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ path: 'Overlay.exe', role: 'companion', tracked: true })
+    ])
+  )
+  expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
+  await killLaunchedApps('ac')
+  expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])
+})
+
+// #874: main knows what it launched as the game, so the role rides on that
+// record. Repointing the game path while the game runs used to drop it into its
+// own companion strip and put the dot out; the old exe is still the game.
+test('a launched game keeps the game role after its path is repointed mid-session (#874)', async () => {
+  const oldPath = 'C:/Games/RaceRoom/RRRE64.exe'
+  const simhub = 'C:/Tools/SimHub.exe'
+  markExistingPath(oldPath)
+  markExistingPath(simhub)
+  const { launchProfileApps, getRunningApps } = await loadProcessModulesWithStore({
+    gamePaths: { raceroom: oldPath },
+    appPaths: { simhub },
+    profiles: {
+      raceroom: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'simhub', enabled: true }] }]
+      }
+    }
+  })
+
+  // Spawned by this launch, not adopted: nothing is running beforehand.
+  await launchProfileApps(sender, 'raceroom', [oldPath, simhub])
+  registerProcess(oldPath, 'rrre64.exe', '6060')
+  registerProcess(simhub, 'simhub.exe', '6161')
+  processNames.add('rrre64.exe')
+  processNames.add('simhub.exe')
+  storeData.gamePaths = { raceroom: 'C:/Games/RaceRoom/Other/RRRE64.exe' }
+
+  const apps = await getRunningApps()
+  expect(apps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ path: oldPath, gameKey: 'raceroom', role: 'game' }),
+      expect.objectContaining({ path: simhub, gameKey: 'raceroom', role: 'companion' })
+    ])
+  )
 })
 
 // #978: the stub-game warning says tracking is lost and asks for a secondary
@@ -5577,14 +5769,19 @@ test('a same-named path that is not running is not reported as a leftover (#772)
   accessDeniedPids.add('1111')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5618,14 +5815,19 @@ test('a sibling whose lookup ERRORED does not vouch for a same-named path (#772)
   registerProcess(iracingOverlay, 'overlay.exe', '3333')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5656,14 +5858,19 @@ test('a curated /IM confirmation does not vouch for a tracked path (#772)', asyn
   registerProcess(iracingOverlay, 'garage61 telemetry agent.exe', '4444')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', garage61: true }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5698,14 +5905,19 @@ test('a same-named path that respawns before the recheck is only counted once (#
   pathsAppearingAfterKill.add(normalizeRegistryKey(iracingOverlay))
 
   const { killLaunchedApps } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5737,14 +5949,19 @@ test('a FAILED post-kill lookup does not make a path count as empty (#772)', asy
   wmiPostKillLookupErrorPaths.add(normalizeRegistryKey(iracingOverlay))
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5770,14 +5987,19 @@ test('an /IM kill that covered the only instance is not counted twice (#772)', a
   registerProcess(iracingPath, 'garage61 telemetry agent.exe', '8888')
 
   const { killLaunchedApps } = await loadProcessModulesWithStore({
+    appPaths: { iracingPath },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', garage61: true }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingPath] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingPath', enabled: true }] }
+        ]
       }
     }
   })
@@ -5810,14 +6032,19 @@ test('a successful /IM does not prove a same-named path was empty (#772)', async
   registerProcess(iracingPath, 'garage61 telemetry agent.exe', '6666')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { iracingPath },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', garage61: true }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingPath] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingPath', enabled: true }] }
+        ]
       }
     }
   })
@@ -5842,14 +6069,19 @@ test('a same-named path that is not running is not counted as closed (#772)', as
   registerProcess(acOverlay, 'overlay.exe', '1111')
 
   const { killLaunchedApps } = await loadProcessModulesWithStore({
+    appPaths: { acOverlay, iracingOverlay },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [acOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'acOverlay', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingOverlay] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingOverlay', enabled: true }] }
+        ]
       }
     }
   })
@@ -5908,14 +6140,19 @@ test('a coincidental basename does not collapse another profile away (#772)', as
   registerProcess(iracingPath, 'garage61 telemetry agent.exe', '7777')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { iracingPath },
     profiles: {
       ac: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', garage61: true }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }
+        ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [iracingPath] }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'iracingPath', enabled: true }] }
+        ]
       }
     }
   })
@@ -5964,16 +6201,26 @@ test('a path target covering only one of two owners does not collapse the name t
   registerProcess(acPath, 'garage61 telemetry agent.exe', '5555')
 
   const { killLaunchedApps, unclosedProcesses } = await loadProcessModulesWithStore({
+    appPaths: { acPath },
     profiles: {
       ac: {
         activeProfileId: 'default',
         profiles: [
-          { id: 'default', name: 'Default', garage61: true, trackedProcessPaths: [acPath] }
+          {
+            id: 'default',
+            name: 'Default',
+            utilities: [
+              { id: 'garage61', enabled: true },
+              { id: 'acPath', enabled: true }
+            ]
+          }
         ]
       },
       iracing: {
         activeProfileId: 'default',
-        profiles: [{ id: 'default', name: 'Default', garage61: true }]
+        profiles: [
+          { id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }
+        ]
       }
     }
   })

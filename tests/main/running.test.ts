@@ -642,6 +642,7 @@ function seedStubWarning(
     path: 'C:/Games/StubLauncher.exe',
     name: 'StubLauncher.exe',
     gameKey: 'ac',
+    isGame: true,
     warning:
       'StubLauncher.exe exited shortly after launch. SimLauncher can no longer detect when you close it.',
     ...overrides
@@ -801,6 +802,7 @@ test("a companion's own re-exec warning clears on positive evidence, the same as
     path: 'C:/Tools/Companion.exe',
     name: 'Companion.exe',
     gameKey: 'ac',
+    isGame: false,
     warning: 'Companion.exe exited shortly after launch.'
   })
   readRunningProcessNamesMock.mockResolvedValue({

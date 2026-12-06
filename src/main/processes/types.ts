@@ -237,6 +237,12 @@ export interface ProcessNameMismatchWarningEntry {
   path: string
   name: string
   gameKey: string
+  /**
+   * Whether the exe that exited was launched as the game, copied from its
+   * `runningProcesses` record (#874). Read instead of comparing `path` with the
+   * game path configured now, which can change while the warning stands.
+   */
+  isGame: boolean
   warning: string
   /**
    * Optional wall-clock expiry (ms since epoch). When set, the entry is

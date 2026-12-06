@@ -23,7 +23,6 @@ import {
   relaunchMissingProfile
 } from '../../lib/electron'
 import { formatKillFailures } from '../../lib/killFailures'
-import { getNameScopedSecondaries, isClosableStripEntry } from '../../lib/runningGame'
 import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsentPrompts'
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
 import { useGameProfile } from '../../hooks/useGameProfile'
@@ -745,18 +744,18 @@ export function GameRow({
   const editorHandOff = useEditorHandOff({ game, isActive, editorId, rowRef, onCloseEditor })
 
   const activeProfile = getActiveGameProfile(profileSet)
-  // Counts only what Close Apps could actually close. A name-scoped entry is
-  // surfaced by the poll but refused as a target by `getProfileCompanionTargets`
-  // (#929), so counting the icons alone offered a red Close Apps that closed
-  // nothing — and since it REPLACES the primary rather than adding to it, the
-  // row lost its Launch button with it (#947). "Name-scoped" means a bare name
-  // THIS profile lists as a secondary: a curated target that failed to close is
-  // a bare name in the strip too, and it stays closable (Codex P2 on #950).
+  // Close Apps displaces Launch only when the strip shows companions AND main
+  // reports something it would actually close for this game. The strip alone
+  // is not enough: it holds this row's companions, while the kill path refuses
+  // more than this row can see, such as an app another profile lists under
+  // "Secondary executables to watch" (#932, Codex P2 on #1094). Counting a chip
+  // the kill path refuses offered a red Close Apps that closed nothing, and
+  // because it REPLACES the primary rather than adding to it, the row lost its
+  // Launch button for as long as that app ran (#947). `hasClosableApps` is
+  // main's own answer to "what would a click close", published with the same
+  // tick as the strip.
   // Narrowing, never widening: the ambient case below still must not reach here.
-  const nameScopedSecondaries = getNameScopedSecondaries(activeProfile.trackedProcessPaths)
-  const canKill =
-    runningAppIcons.some((app) => isClosableStripEntry(app, nameScopedSecondaries)) &&
-    profileState.killControlsEnabled
+  const canKill = runningAppIcons.length > 0 && hasClosableApps && profileState.killControlsEnabled
   // Deliberately NOT folded into `canKill`, which swaps the primary button
   // rather than adding to it (`GameRowActions.tsx`): folding it in would hand a
   // user with an autostarted SimHub a red Close Apps primary and NO way to
