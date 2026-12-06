@@ -744,15 +744,18 @@ export function GameRow({
   const editorHandOff = useEditorHandOff({ game, isActive, editorId, rowRef, onCloseEditor })
 
   const activeProfile = getActiveGameProfile(profileSet)
-  // Counts the strip, which now holds companions only: main files every
-  // "Secondary executables to watch" entry under the game role, and those are
-  // exactly what `getProfileCompanionTargets` refuses (#932). That is what makes
-  // the icon count safe again. Before, a secondary named off Task Manager sat in
-  // the strip while the kill path refused it, so the row offered a red Close
-  // Apps that closed nothing, and because it REPLACES the primary rather than
-  // adding to it, the row lost its Launch button with it (#947, #950).
+  // Close Apps displaces Launch only when the strip shows companions AND main
+  // reports something it would actually close for this game. The strip alone
+  // is not enough: it holds this row's companions, while the kill path refuses
+  // more than this row can see, such as an app another profile lists under
+  // "Secondary executables to watch" (#932, Codex P2 on #1094). Counting a chip
+  // the kill path refuses offered a red Close Apps that closed nothing, and
+  // because it REPLACES the primary rather than adding to it, the row lost its
+  // Launch button for as long as that app ran (#947). `hasClosableApps` is
+  // main's own answer to "what would a click close", published with the same
+  // tick as the strip.
   // Narrowing, never widening: the ambient case below still must not reach here.
-  const canKill = runningAppIcons.length > 0 && profileState.killControlsEnabled
+  const canKill = runningAppIcons.length > 0 && hasClosableApps && profileState.killControlsEnabled
   // Deliberately NOT folded into `canKill`, which swaps the primary button
   // rather than adding to it (`GameRowActions.tsx`): folding it in would hand a
   // user with an autostarted SimHub a red Close Apps primary and NO way to

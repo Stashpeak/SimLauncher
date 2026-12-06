@@ -122,7 +122,10 @@ const UNCLOSED_CURATED: RunningAppIcon = {
 let container: HTMLDivElement
 let root: Root | null = null
 
-async function renderRow(runningAppIcons: RunningAppIcon[]): Promise<void> {
+async function renderRow(
+  runningAppIcons: RunningAppIcon[],
+  hasClosableApps = runningAppIcons.length > 0
+): Promise<void> {
   container = document.createElement('div')
   document.body.appendChild(container)
   await act(async () => {
@@ -135,7 +138,7 @@ async function renderRow(runningAppIcons: RunningAppIcon[]): Promise<void> {
           isRunning={true}
           isGameRunning={false}
           runningAppIcons={runningAppIcons}
-          hasClosableApps={false}
+          hasClosableApps={hasClosableApps}
           gamePathMissing={false}
           isDimmed={false}
           isLaunching={false}
@@ -188,6 +191,16 @@ describe('the row offers Close Apps for the companions in its strip (#947)', () 
     // Guards the fix against being widened into hiding real companions. Green
     // before and after; it is a lock, not a red.
     expect(primaryButtonLabel()).toBe('Close companion apps for Assetto Corsa')
+  })
+
+  // Codex P2 on #1094. A chip main will not close: here, an app this profile
+  // enables that another profile lists under "Secondary executables to watch",
+  // which the kill path protects across profiles (#932). The row cannot see
+  // that, main's closable answer can, and Launch must survive it.
+  test('a companion chip that Close Apps would not close leaves the row on Launch', async () => {
+    await renderRow([PATH_SCOPED], false)
+
+    expect(primaryButtonLabel()).toBe('Launch Assetto Corsa: Default profile')
   })
 
   test('an empty strip is unchanged', async () => {

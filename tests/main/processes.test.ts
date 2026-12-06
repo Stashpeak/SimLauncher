@@ -5222,7 +5222,7 @@ test("another profile's companion is not closed when a profile lists it as a sec
   markExistingPath(shared)
   registerProcess(shared, 'iracingsim64dx11.exe', '5151')
   processNames.add('iracingsim64dx11.exe')
-  const { killLaunchedApps } = await loadProcessModulesWithStore({
+  const { collectRunningAppsSnapshot, killLaunchedApps } = await loadProcessModulesWithStore({
     appPaths: { telemetry: shared },
     profiles: {
       ac: {
@@ -5238,6 +5238,9 @@ test("another profile's companion is not closed when a profile lists it as a sec
     }
   })
 
+  // Nor is the action offered for it: the row reads this set to decide whether
+  // Close Apps may displace Launch (Codex P2 on #1094).
+  expect((await collectRunningAppsSnapshot()).closableGameKeys.size).toBe(0)
   await killLaunchedApps('ac')
   await killLaunchedApps()
   expect(execFileCalls.filter((call) => call.command === 'taskkill')).toEqual([])

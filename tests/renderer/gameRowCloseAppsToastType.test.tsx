@@ -111,6 +111,9 @@ async function renderRunningRow(): Promise<void> {
             { appPath: 'C:/Tools/AdminTool.exe', icon: 'assets/admin.png', name: 'AdminTool' },
             { appPath: 'C:/Tools/SimHub.exe', icon: 'assets/simhub.png', name: 'SimHub' }
           ]}
+          // Main reports these closable, which is what lets Close Apps displace
+          // Launch at all (Codex P2 on #1094).
+          hasClosableApps={true}
           isDimmed={false}
           isLaunching={false}
           isLaunchBlocked={false}

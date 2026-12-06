@@ -127,11 +127,12 @@ async function renderRunningRow(): Promise<void> {
           // Running, so the primary action becomes Close Apps.
           isRunning={true}
           isGameRunning={false}
-          // canKill is runningAppIcons.length > 0 && killControlsEnabled, so the
-          // Close Apps affordance needs a visible companion here.
+          // canKill needs a visible companion that main reports closable, so
+          // the Close Apps affordance gets both here.
           runningAppIcons={[
             { appPath: 'C:/Tools/AdminTool.exe', icon: 'assets/admin.png', name: 'AdminTool' }
           ]}
+          hasClosableApps={true}
           isDimmed={false}
           isLaunching={false}
           isLaunchBlocked={false}
