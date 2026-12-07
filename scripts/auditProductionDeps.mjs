@@ -127,6 +127,11 @@ function print(result) {
       `npm gave no usable answer after ${ATTEMPTS} attempts (its error is above). This says\n` +
         'nothing about the dependencies. Re-run once the registry recovers (#920).'
     )
+  } else if (result.unreadable.length > 0) {
+    console.log(
+      'npm answered in a form this script cannot read (see above), so a re-run returns\n' +
+        'the same answer: update scripts/auditProductionDeps.mjs.'
+    )
   }
 
   // #920: which outcome happened belongs in the job summary, so a stopped
