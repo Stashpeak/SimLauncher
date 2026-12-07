@@ -196,6 +196,8 @@ Please **don't** open a public issue for security vulnerabilities. Report them p
 
 Questions, setup help, or want to show your rig? Join the [SimLauncher Discord](https://discord.gg/37BPprjazF). For bugs and feature requests, open a [GitHub issue](../../issues).
 
+Want to contribute? Read [CONTRIBUTING.md](.github/CONTRIBUTING.md) first. Outside contributions need the [Contributor License Agreement](CLA.md).
+
 If SimLauncher saves you time on race day, a small tip is appreciated: [paypal.me/shieldxx](https://paypal.me/shieldxx)
 
 ---

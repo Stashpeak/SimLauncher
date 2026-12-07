@@ -45,6 +45,7 @@ wrong "needs none" gets named in the run-sheet closeout rather than never.
 - [ ] `npm run typecheck` passes
 - [ ] `npm run format:check` passes
 - [ ] Tested manually
+- [ ] Outside contributors only (the maintainer leaves this unticked): I pasted the [CLA](https://github.com/Stashpeak/SimLauncher/blob/main/CLA.md) statement from [CONTRIBUTING.md](https://github.com/Stashpeak/SimLauncher/blob/main/.github/CONTRIBUTING.md#contributor-license-agreement) into this description, or I link the earlier pull request where I did
 
 ## Screenshots
 
