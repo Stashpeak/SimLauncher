@@ -19,12 +19,12 @@ An app is considered for a listing once it has three months of dated public rele
 
 ## Proposing a code change
 
-1. Open an issue first, or comment on an existing one, and say what you want to change. This avoids work on something that will not be merged. A typo or a one-line fix can go straight to a pull request.
+1. Open an issue first, or comment on an existing one, and say what you want to change. This avoids work on something that will not be merged. A typo or another docs-only fix can go straight to a pull request. A code change needs an issue, however small, because the commit hook asks for its number (step 5).
 2. Keep the pull request small and focused: one feature or fix per pull request.
 3. Run the checks under [Code style](#code-style) before you push. CI runs the same checks, plus `npm run size:check` and `npm audit --omit=dev`.
 4. Give the pull request a [Conventional Commits](https://www.conventionalcommits.org/) title, for example `fix: correct label alignment`. A workflow checks the title.
 5. Reference the issue in every commit message, for example `refs #29`. The commit hook rejects a commit without one. Commits with a `docs:` subject are exempt.
-6. Fill in the pull request template. If the pull request touches anything other than tests, docs, `.github/` files, Markdown or tooling config, tick one box in its "Smoke check" section and write the text after it. "Needs no manual check" with a reason is a normal answer for an internal change.
+6. Fill in the pull request template. If the pull request touches anything other than files under `tests/`, `docs/`, `.github/` or `.vscode/`, Markdown files, `tsconfig*.json`, or the dotfiles `.gitignore`, `.gitattributes`, `.editorconfig`, `.prettierrc*` and `.npmrc`, tick one box in its "Smoke check" section and write the text after it. "Needs no manual check" with a reason is a normal answer for an internal change.
 7. If you are not the maintainer, agree to the [Contributor License Agreement](#contributor-license-agreement). A pull request cannot be merged without it.
 
 ## AI assistance
@@ -37,7 +37,7 @@ SimLauncher itself is developed with AI assistance and human review on every cha
 
 ## Contributor License Agreement
 
-SimLauncher is released under GPL-3.0, and that stays. Outside contributors are asked to agree to a Contributor License Agreement (CLA). You keep the copyright in your contribution and give the maintainer a broad licence to it. This lets the maintainer keep the ability to license the project under other terms in addition to GPL-3.0, and to defend the licence.
+SimLauncher is released under GPL-3.0, and every version released under it stays available under it. Outside contributors are asked to agree to a Contributor License Agreement (CLA). You keep the copyright in your contribution and give the maintainer a broad licence to it. This lets the maintainer keep the ability to license the project under other terms in addition to GPL-3.0, and to defend the licence.
 
 The full text is in [CLA.md](../CLA.md). It is for individuals. Please read it before you agree. By agreeing you confirm that you are at least 18 years old, or that your parent or legal guardian has agreed on your behalf.
 
@@ -51,7 +51,7 @@ contributions to SimLauncher.
 Full name:
 ```
 
-If you are under 18, your parent or legal guardian adds a comment on the same pull request with their full name and the sentence "I am the parent or legal guardian of the contributor and I agree to the SimLauncher Individual Contributor License Agreement, version 1.0, on their behalf."
+If you are under 18, open the pull request first without the statement, have your parent or legal guardian add the comment below, and then add your own statement to the description. The guardian's comment carries their full name and the sentence "I am the parent or legal guardian of the contributor and I agree to the SimLauncher Individual Contributor License Agreement, version 1.0, on their behalf."
 
 You only need to do this once. A pull request from an outside contributor cannot be merged without it, however small the change. Issues, app directory submissions and comments do not need it.
 
