@@ -95,7 +95,8 @@ export function SettingsProvider({
     currentSettingsState
   } = useSettingsState()
 
-  const { isDirty, resetDirty, getDirtySubset } = useDirtyTracking(currentSettingsState, loading)
+  const dirtyTracking = useDirtyTracking(currentSettingsState, loading)
+  const { isDirty, resetDirty, getDirtySubset } = dirtyTracking
 
   const dirtySections = useMemo(
     () => ({
@@ -131,6 +132,8 @@ export function SettingsProvider({
     themeRef,
     latestSettingsObjects,
     resetDirty,
+    hasUnsavedChanges: dirtyTracking.hasUnsavedChanges,
+    getBaseline: dirtyTracking.getBaseline,
     setLoading,
     setAppPaths,
     setAppNames,
@@ -371,6 +374,8 @@ export function SettingsProvider({
     startWithWindows,
     zoomFactor,
     currentSettingsState,
+    profilesChanged: getDirtySubset(['profiles']),
+    getBaseline: dirtyTracking.getBaseline,
     settingsObjectEditVersions,
     notify,
     resetDirty,

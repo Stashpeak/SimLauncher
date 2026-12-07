@@ -8,7 +8,8 @@
  * assert behavior, not internals:
  *
  *   1. Successful save persists the full expected settings shape via
- *      `persistSettings` AND profiles via `saveProfiles`; paths keep the
+ *      `persistSettings` AND, when Settings changed them, profiles via
+ *      `saveProfiles` (#1100: an unchanged copy is not written); paths keep the
  *      empty-string sentinel while whitespace is trimmed, blank args are
  *      dropped, and `launchDelayMs` is normalized.
  *   2. The resetDirty baseline is rebuilt from the RETURNED persisted settings
@@ -116,6 +117,9 @@ function buildArgs(overrides: Partial<SaveArgs> = {}): SaveArgs {
   return {
     ...live,
     currentSettingsState: live,
+    // The cases below predate #1100 and save a profiles copy Settings changed.
+    profilesChanged: true,
+    getBaseline: () => null,
     settingsObjectEditVersions: { current: createSettingsObjectVersions() },
     notify: notifyMock,
     resetDirty: resetDirtyMock,
@@ -247,6 +251,28 @@ describe('useSettingsSave (#645)', () => {
       expect(saveProfilesMock).toHaveBeenCalledWith(PROFILES)
 
       expect(notifyMock).toHaveBeenCalledWith('Settings saved!', 'success', 2500)
+    } finally {
+      harness.unmount()
+    }
+  })
+
+  test('#1100: an unchanged profiles copy is not written, and the latest baseline keeps its own', async () => {
+    // A profile save refreshed the baseline's profiles after this render.
+    const refreshed = { iracing: { activeProfileId: 'p2', profiles: [] } }
+    const harness = await renderSave(
+      buildArgs({
+        profilesChanged: false,
+        getBaseline: () => ({ ...liveState(), profiles: refreshed })
+      })
+    )
+    try {
+      await act(async () => {
+        expect(await harness.handleSave()).toBe(true)
+      })
+
+      expect(saveSettingsMock).toHaveBeenCalledTimes(1)
+      expect(saveProfilesMock).not.toHaveBeenCalled()
+      expect(resetDirtyMock.mock.calls[0][0].profiles).toEqual(refreshed)
     } finally {
       harness.unmount()
     }

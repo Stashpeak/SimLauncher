@@ -25,7 +25,9 @@ type StoreConfigChangePayload = Parameters<typeof onStoreConfigChanged>[0] exten
 interface UseSettingsLoadArgs {
   themeRef: MutableRefObject<{ setThemeMode: (mode: ThemeMode) => void }>
   latestSettingsObjects: MutableRefObject<SettingsObjectRecords>
-  resetDirty: (state?: SettingsStateSnapshot) => void
+  resetDirty: (state?: SettingsStateSnapshot, stillDirty?: boolean) => void
+  hasUnsavedChanges: (keys?: (keyof SettingsStateSnapshot)[]) => boolean
+  getBaseline: () => SettingsStateSnapshot | null
   setLoading: (loading: boolean) => void
   setAppPaths: (appPaths: Record<string, string>) => void
   setAppNames: (appNames: Record<string, string>) => void
@@ -56,6 +58,8 @@ export function useSettingsLoad({
   themeRef,
   latestSettingsObjects,
   resetDirty,
+  hasUnsavedChanges,
+  getBaseline,
   setLoading,
   setAppPaths,
   setAppNames,
@@ -229,20 +233,45 @@ export function useSettingsLoad({
     void loadSettingsFromStore()
   }, [loadSettingsFromStore])
 
+  // A profile save while Settings holds unsaved edits (#1100): take the stored
+  // profiles into state and baseline, and nothing else, so the edits stay and
+  // the next Settings save (which leaves unchanged profiles alone) does not
+  // undo that profile save. Skipped when Settings has changed its profiles
+  // copy itself, by removing a custom slot: its save writes that copy.
+  const refreshProfiles = useCallback(async () => {
+    if (hasUnsavedChanges(['profiles'])) return
+    const stored = normalizeProfiles(await getProfiles())
+    const baseline = getBaseline()
+    if (!baseline || hasUnsavedChanges(['profiles'])) return
+    setProfiles(stored)
+    // Still dirty by construction: some other field is.
+    resetDirty({ ...baseline, profiles: stored }, true)
+  }, [getBaseline, hasUnsavedChanges, resetDirty, setProfiles])
+
   useEffect(() => {
     return onStoreConfigChanged((payload: StoreConfigChangePayload) => {
       // Skip only the bulk writes this provider itself performs on save.
       // 'save-profile' (singular, the per-game editor/GameRow save) must keep
       // reloading: it refreshes our profiles copy (which the settings save
-      // writes back to the store) so it can't resurrect deleted profiles.
+      // writes back to the store after a custom slot removal) so it can't
+      // resurrect deleted profiles.
       if (payload.reason === 'save-settings' || payload.reason === 'save-profiles') return
+      // Nor over unsaved edits, which a full reload would replace with the
+      // stored values the user changed (#1100). Save All with a profile editor
+      // that live-sync dirtied saves the editor first, and reloading here
+      // reverted the theme and the rest on screen, so the next save wrote
+      // them to disk. An imported config still replaces everything.
+      if (payload.reason !== 'import-config' && hasUnsavedChanges()) {
+        if (payload.reason === 'save-profile') void refreshProfiles()
+        return
+      }
       // Re-baseline from the EXACT snapshot that was loaded. resetDirty()
       // without arguments would serialize a previous render's currentState and
       // leave a phantom dirty diff on whatever the reload changed — that was
       // the ghost "Utility Apps" dot after every profile save (#480).
       void loadSettingsFromStore().then((snapshot) => resetDirty(snapshot))
     })
-  }, [loadSettingsFromStore, resetDirty])
+  }, [hasUnsavedChanges, loadSettingsFromStore, refreshProfiles, resetDirty])
 
   return { loadSettingsFromStore }
 }

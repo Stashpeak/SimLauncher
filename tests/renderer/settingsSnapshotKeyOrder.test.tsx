@@ -42,6 +42,7 @@ function Probe({ onCapture }: { onCapture: (api: ProbeApi) => void }) {
     themeRef,
     latestSettingsObjects: bundle.latestSettingsObjects,
     resetDirty: () => {},
+    hasUnsavedChanges: () => false,
     ...bundle.setters
   })
 

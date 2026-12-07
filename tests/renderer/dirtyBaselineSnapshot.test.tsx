@@ -141,3 +141,64 @@ describe('useDirtyTracking snapshot re-baseline (#480)', () => {
     }
   })
 })
+
+// #1100: the store-changed listener subscribes once and asks later, so the
+// readers it holds must answer for the latest state and the latest baseline,
+// not for the render they were created in.
+describe('call-time readers (#1100)', () => {
+  type Api = ReturnType<typeof useDirtyTracking<TrackedState>> & {
+    setState: (next: TrackedState) => void
+  }
+  const INITIAL: TrackedState = {
+    profiles: { iracing: 'Default' },
+    gamePaths: { iracing: 'C:/iracing.exe' }
+  }
+
+  function FirstRenderProbe({ first, latest }: { first: { api?: Api }; latest: { api?: Api } }) {
+    const [state, setState] = useState<TrackedState>(INITIAL)
+    const api = { ...useDirtyTracking(state, false), setState }
+    first.api ??= api
+    latest.api = api
+    return null
+  }
+
+  test('readers captured on the first render track later edits and re-baselines', async () => {
+    const first: { api?: Api } = {}
+    const latest: { api?: Api } = {}
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(<FirstRenderProbe first={first} latest={latest} />)
+    })
+    try {
+      const { hasUnsavedChanges, getBaseline } = first.api!
+      // Stable identity: the long-lived listener never needs to resubscribe.
+      expect(latest.api!.hasUnsavedChanges).toBe(hasUnsavedChanges)
+      expect(latest.api!.getBaseline).toBe(getBaseline)
+      expect(hasUnsavedChanges()).toBe(false)
+
+      const edited = { ...INITIAL, gamePaths: { iracing: 'D:/iracing.exe' } }
+      await act(async () => {
+        latest.api!.setState(edited)
+      })
+      expect({
+        any: hasUnsavedChanges(),
+        gamePaths: hasUnsavedChanges(['gamePaths']),
+        profiles: hasUnsavedChanges(['profiles'])
+      }).toEqual({ any: true, gamePaths: true, profiles: false })
+
+      // A re-baseline is visible to getBaseline before React renders it, and
+      // stillDirty keeps isDirty up across that commit.
+      const rebased = { ...INITIAL, profiles: { iracing: 'Quali' } }
+      let seen: TrackedState | null = null
+      await act(async () => {
+        latest.api!.resetDirty(rebased, true)
+        seen = getBaseline()
+      })
+      expect(seen).toEqual(rebased)
+      expect(latest.api!.isDirty).toBe(true)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+})
