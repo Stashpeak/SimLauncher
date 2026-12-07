@@ -76,14 +76,18 @@ export const ACCEPTED_FILE = 'scripts/runtime-audit-accepted.json'
 // runner. Healthy answers measured a 3.31 s median there, so short attempts
 // with a retry outside npm beat one long wait. npm's own GET retries are
 // switched off too, so this loop is the only retry policy to reason about.
-const ATTEMPTS = 3
+export const ATTEMPTS = 3
 const FETCH_TIMEOUT_MS = 30000
 const BACKOFF_MS = 5000
 
 // --offline=false: offline mode answers the audit with a well-formed, empty
 // report instead of an error (measured on the 1.2.3 lockfile: six FAIL lines
 // become a PASS). On `npm view` it would serve cached, possibly stale tags.
-const FETCH_FLAGS = [`--fetch-timeout=${FETCH_TIMEOUT_MS}`, '--fetch-retries=0', '--offline=false']
+export const FETCH_FLAGS = [
+  `--fetch-timeout=${FETCH_TIMEOUT_MS}`,
+  '--fetch-retries=0',
+  '--offline=false'
+]
 
 /**
  * The two questions main() puts to npm, and what counts as an answer to each
@@ -417,7 +421,7 @@ export async function retryUntilUsable(run, isUsable, options = {}) {
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function runNpmJson(args) {
+export function runNpmJson(args) {
   // One command string with a shell: npm is a .cmd shim on Windows, which Node
   // only starts through a shell, and passing an args array alongside
   // `shell: true` is deprecated (DEP0190) because nothing is escaped. Every
@@ -435,8 +439,9 @@ function runNpmJson(args) {
 const LABELS = { 0: 'PASS', 1: 'FAIL', 2: 'COULD NOT CHECK' }
 
 // GitHub annotation syntax: %, CR and LF must be escaped or the message ends
-// at the first newline.
-const annotate = (level, message) =>
+// at the first newline. Shared with auditProductionDeps.mjs, like the retry
+// policy and the npm runner above.
+export const annotate = (level, message) =>
   `::${level}::${message.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`
 
 function print(result) {
