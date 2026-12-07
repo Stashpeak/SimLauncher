@@ -2,6 +2,7 @@ import { app, dialog } from 'electron'
 
 import { setIsQuitting } from './app-state'
 import { closeAppsFromTray } from './closeApps'
+import { installDebugStateHook } from './debugState'
 import { installMainProcessErrorLogging, writeMainErrorLog } from './errorLog'
 import { registerHandlers } from './ipc'
 import { migrateProfilesToNamedSets } from './migrator'
@@ -57,6 +58,8 @@ if (!gotTheLock) {
       // it cannot observe anything before the migration above has settled the
       // profile shape it reads.
       initAutoClose()
+      // Only with `--inspect`; a normal start publishes nothing (#867).
+      installDebugStateHook()
       configureTray({
         getIconPath: getAppIconPath,
         showMainWindow,

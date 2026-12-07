@@ -9,8 +9,8 @@
   "budgets": {
     "src/main/ipc/config.ts": 372,
     "src/main/processes/kill.ts": 602,
-    "src/main/processes/running.ts": 496,
-    "src/main/processes/spawn.ts": 767,
+    "src/main/processes/running.ts": 508,
+    "src/main/processes/spawn.ts": 773,
     "src/main/processes/win32KillUtils.ts": 384,
     "src/main/store.ts": 690,
     "src/main/window.ts": 311,

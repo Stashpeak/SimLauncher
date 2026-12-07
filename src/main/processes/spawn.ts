@@ -157,6 +157,19 @@ export function isAnyLaunchActive(): boolean {
   return activeLaunches.size > 0
 }
 
+/** The launch gate as the next Launch click would find it, for the debug snapshot (#867). */
+export function describeLaunchGate(now = Date.now()) {
+  return {
+    sequencesRunning: Array.from(activeLaunches),
+    postLaunchBlockRemainingMs: Math.max(0, launchBlockedUntil - now),
+    launchRunId,
+    lateElevatedOutcomes: Array.from(lateElevatedOutcomes, ([handoffId, outcome]) => ({
+      handoffId,
+      ...outcome
+    }))
+  }
+}
+
 // Mirrors the per-app wording built in `launchElevated`. Kept in step with it
 // deliberately: the plural branch REPLACES those warnings rather than joining
 // them, so an unconditional plural string puts the promise back the moment a
