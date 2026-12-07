@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   STORE_OPTIONS,
@@ -18,7 +18,12 @@ import {
 // the ladder's behaviour fails here instead of on a user's machine.
 
 type RealStore = { store: Record<string, unknown>; get: (key: string) => unknown }
-// Imported as the package itself, from node_modules, the way main loads it.
+
+// The real package, inlined by vitest.config.ts so that the mock below reaches
+// its `import electron`. With no `app` and no `ipcMain` it takes its documented
+// path for running outside Electron with an absolute `cwd`, which is the one
+// difference from runtime; its own code and conf run unmodified.
+vi.mock('electron', () => ({ default: {} }))
 const { default: StoreClass } = (await import('electron-store')) as unknown as {
   default: new (options: object) => RealStore
 }

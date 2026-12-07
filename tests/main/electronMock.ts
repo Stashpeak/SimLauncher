@@ -193,3 +193,21 @@ export const ipcMain = {
 export function clearIpcHandlers() {
   Object.keys(__ipcHandlers).forEach((channel) => delete __ipcHandlers[channel])
 }
+
+// The default export, for modules that `import electron from 'electron'` and
+// destructure it at import time, as electron-store does. vitest.config.ts
+// inlines electron-store so it reaches this mock instead of the real package,
+// which would download the Electron binary on CI (#1081). App code uses the
+// named imports above.
+export default {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  screen,
+  shell,
+  Tray
+}

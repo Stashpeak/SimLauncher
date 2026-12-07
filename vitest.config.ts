@@ -27,6 +27,11 @@ export default defineConfig({
           alias: {
             electron: fileURLToPath(new URL('./tests/main/electronMock.ts', import.meta.url))
           },
+          // Run through vitest rather than loaded by Node, so its own
+          // `import electron` gets the mock above. Loaded natively it reaches
+          // the real `electron` package, which downloads the binary when it is
+          // missing, as it is on CI after `npm ci` (storeRealConf.test.ts, #1081).
+          server: { deps: { inline: ['electron-store'] } },
           pool: 'vmThreads'
         }
       },
