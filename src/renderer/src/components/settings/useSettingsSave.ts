@@ -133,6 +133,8 @@ interface UseSettingsSaveArgs {
   startWithWindows: boolean
   zoomFactor: number
   currentSettingsState: SettingsStateSnapshot
+  profilesChanged: boolean
+  getBaseline: () => SettingsStateSnapshot | null
   settingsObjectEditVersions: MutableRefObject<SettingsObjectVersions>
   notify: (message: string, type: 'success' | 'error' | 'warn', duration?: number) => void
   resetDirty: (state?: SettingsStateSnapshot) => void
@@ -168,6 +170,8 @@ export function useSettingsSave({
   startWithWindows,
   zoomFactor,
   currentSettingsState,
+  profilesChanged,
+  getBaseline,
   settingsObjectEditVersions,
   notify,
   resetDirty,
@@ -218,7 +222,12 @@ export function useSettingsSave({
           startWithWindows,
           zoomFactor
         }),
-        saveProfiles(profiles)
+        // Only a copy Settings changed itself, by removing a custom slot.
+        // save-profiles replaces every stored profile, so writing an
+        // unchanged copy undid any profile save that landed after Settings
+        // loaded it: a profile switch finishing while Settings was open, or
+        // Save All's own profile editor save (#1100).
+        profilesChanged ? saveProfiles(profiles) : undefined
       ])
       const persistedSettings = saveResult.settings
       const changedDuringSave = getSettingsObjectChangesDuringSave(
@@ -281,13 +290,18 @@ export function useSettingsSave({
       // that `''` entry into the baseline while currentSettingsState's memo
       // keeps dropping it from the live comparison, so isDirty would never
       // clear again.
+      //
+      // Unwritten profiles keep the LATEST baseline's copy rather than this
+      // render's: a profile save during the await refreshed it (useSettingsLoad)
+      // after this callback was created (#1100).
       resetDirty({
         ...currentSettingsState,
         ...persistedSettings,
         appPaths: dropEmptyEntries(persistedSettings.appPaths),
         appNames: dropEmptyEntries(persistedSettings.appNames),
         appArgs: dropEmptyEntries(persistedSettings.appArgs),
-        gamePaths: dropEmptyEntries(persistedSettings.gamePaths)
+        gamePaths: dropEmptyEntries(persistedSettings.gamePaths),
+        profiles: profilesChanged ? profiles : (getBaseline()?.profiles ?? profiles)
       })
 
       // After the baseline and the toast: the icons are a picture of what was
@@ -322,6 +336,7 @@ export function useSettingsSave({
     currentSettingsState,
     customSlots,
     focusActiveTitle,
+    getBaseline,
     gamePaths,
     launchDelayMs,
     gracefulCloseEnabled,
@@ -329,6 +344,7 @@ export function useSettingsSave({
     showTrayIcon,
     notify,
     profiles,
+    profilesChanged,
     resetDirty,
     startMinimized,
     startWithWindows,

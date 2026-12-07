@@ -440,7 +440,10 @@ describe('Save All with a profile editor left open (#1100)', () => {
     expect(await saveTwice(snapshot)).toEqual({ afterFirst: REMOVED, afterSecond: REMOVED })
   })
 
-  test('a save-profile broadcast leaves unsaved Settings alone, and reloads once it is clean', async () => {
+  test('a profile save while Settings is unsaved keeps the edits, and Save keeps that profile save', async () => {
+    // CodeRabbit on #1115: a running-profile switch can finish after the user
+    // has moved to Settings and started editing. Settings' next save must not
+    // write its older profiles copy back over it.
     await renderTree({ editorOpen: false })
     await act(async () => {
       ctx.appearance!.onThemeModeChange('light')
@@ -452,49 +455,69 @@ describe('Save All with a profile editor left open (#1100)', () => {
     expect(ctx.meta!.isDirty).toBe(true)
 
     h.fake.profiles.iracing = {
+      activeProfileId: 'p2',
+      profiles: [
+        { id: 'p1', name: 'Race Day', utilities: [{ id: 'simhub', enabled: true }] },
+        { id: 'p2', name: 'Quali', utilities: [{ id: 'crewchief', enabled: true }] }
+      ]
+    }
+    await act(async () => {
+      h.store.broadcast({ reason: 'save-profile', keys: ['profiles'] })
+    })
+    await settle()
+
+    const view = () => ({
+      ui: {
+        themeMode: ctx.appearance!.themeMode,
+        launchDelayMs: ctx.behavior!.launchDelayMs,
+        activeProfileId: (ctx.apps!.profiles.iracing as StoredProfileSet).activeProfileId,
+        appsSectionDirty: ctx.meta!.dirtySections.apps,
+        saveBar: ctx.dirty!.isAnyDirty
+      },
+      stored: {
+        themeMode: h.fake.settings.themeMode,
+        launchDelayMs: h.fake.settings.launchDelayMs,
+        activeProfileId: (h.fake.profiles.iracing as StoredProfileSet).activeProfileId
+      }
+    })
+    expect(view()).toEqual({
+      ui: {
+        themeMode: 'light',
+        launchDelayMs: 2500,
+        activeProfileId: 'p2',
+        appsSectionDirty: false,
+        saveBar: true
+      },
+      stored: { themeMode: 'dark', launchDelayMs: 1000, activeProfileId: 'p2' }
+    })
+
+    await save()
+    expect(view()).toEqual({
+      ui: {
+        themeMode: 'light',
+        launchDelayMs: 2500,
+        activeProfileId: 'p2',
+        appsSectionDirty: false,
+        saveBar: false
+      },
+      stored: { themeMode: 'light', launchDelayMs: 2500, activeProfileId: 'p2' }
+    })
+  })
+
+  test('a save-profile broadcast on clean Settings still reloads and re-baselines (#480)', async () => {
+    await renderTree({ editorOpen: false })
+    h.fake.profiles.iracing = {
       activeProfileId: 'p1',
       profiles: [{ id: 'p1', name: 'Quali', utilities: [{ id: 'crewchief', enabled: true }] }]
     }
-    const broadcast = async () => {
-      await act(async () => {
-        h.store.broadcast({ reason: 'save-profile', keys: ['profiles'] })
-      })
-      await settle()
-    }
-    const view = () => ({
-      themeMode: ctx.appearance!.themeMode,
-      launchDelayMs: ctx.behavior!.launchDelayMs,
+    await act(async () => {
+      h.store.broadcast({ reason: 'save-profile', keys: ['profiles'] })
+    })
+    await settle()
+    expect({
       profileName: (ctx.apps!.profiles.iracing as StoredProfileSet).profiles[0].name,
-      settingsDirty: ctx.meta!.isDirty,
       saveBar: ctx.dirty!.isAnyDirty
-    })
-
-    await broadcast()
-    expect(view()).toEqual({
-      themeMode: 'light',
-      launchDelayMs: 2500,
-      profileName: 'Race Day',
-      settingsDirty: true,
-      saveBar: true
-    })
-
-    // Undone by hand, Settings is clean again, and the same broadcast reloads
-    // and re-baselines as before (#480): no phantom edit afterwards.
-    await act(async () => {
-      ctx.appearance!.onThemeModeChange('dark')
-    })
-    await act(async () => {
-      ctx.behavior!.onLaunchDelayMsChange(1000)
-    })
-    await settle(3)
-    await broadcast()
-    expect(view()).toEqual({
-      themeMode: 'dark',
-      launchDelayMs: 1000,
-      profileName: 'Quali',
-      settingsDirty: false,
-      saveBar: false
-    })
+    }).toEqual({ profileName: 'Quali', saveBar: false })
   })
 
   test('an imported config still replaces unsaved Settings fields', async () => {

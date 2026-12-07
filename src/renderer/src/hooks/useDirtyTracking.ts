@@ -6,14 +6,22 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  */
 export interface UseDirtyTrackingResult<T> {
   isDirty: boolean
-  resetDirty: (newState?: T) => void
+  /**
+   * `stillDirty` is for a baseline that deliberately leaves unsaved edits in
+   * place (#1100): the optimistic clear would otherwise report clean for one
+   * commit, long enough for consumers keyed on isDirty (the Save All handler
+   * registration) to drop out.
+   */
+  resetDirty: (newState?: T, stillDirty?: boolean) => void
   getDirtySubset: (keys: (keyof T)[]) => boolean
   /**
-   * Whether the latest rendered state differs from the baseline, read at call
-   * time. Stable identity, for long-lived listeners that must not act on a
-   * render's stale isDirty (#1100).
+   * Whether the latest rendered state differs from the latest baseline, in
+   * the given keys or in any. Read at call time with a stable identity, for
+   * long-lived listeners that must not act on a past render's view (#1100).
    */
-  hasUnsavedChanges: () => boolean
+  hasUnsavedChanges: (keys?: (keyof T)[]) => boolean
+  /** The latest baseline, including one set since the last render. */
+  getBaseline: () => T | null
 }
 
 export function useDirtyTracking<T>(
@@ -29,16 +37,24 @@ export function useDirtyTracking<T>(
   // comparison effect, and leave the forced `isDirty=false` inconsistent with
   // what getDirtySubset derives at render time (#480 — the ghost section dot
   // with no save bar).
-  const [baseline, setBaseline] = useState<{ json: string } | null>(null)
-  const latest = useRef({ currentState, baseline })
-  latest.current = { currentState, baseline }
+  const [baseline, setBaselineState] = useState<{ json: string } | null>(null)
+  // Mirrors for the call-time readers below. The baseline one is written with
+  // every set, ahead of the render, so a save that re-baselines right after a
+  // reload sees the reload's baseline (#1100).
+  const baselineRef = useRef(baseline)
+  const currentStateRef = useRef(currentState)
+  currentStateRef.current = currentState
+  const setBaseline = useCallback((next: { json: string }) => {
+    baselineRef.current = next
+    setBaselineState(next)
+  }, [])
 
   useEffect(() => {
     // Capture the baseline once loading has finished.
     if (!loading && baseline === null) {
       setBaseline({ json: JSON.stringify(currentState) })
     }
-  }, [loading, currentState, baseline])
+  }, [loading, currentState, baseline, setBaseline])
 
   useEffect(() => {
     if (baseline === null) return
@@ -51,14 +67,14 @@ export function useDirtyTracking<T>(
   // the currentState fallback reflects the render this callback was created
   // in, which can lag behind freshly-loaded state (#480).
   const resetDirty = useCallback(
-    (newState?: T) => {
+    (newState?: T, stillDirty = false) => {
       // Optimistically clear; the comparison effect re-derives against the
       // committed state right after (the fresh baseline identity guarantees it
       // runs), so a baseline that doesn't actually match stays visibly dirty.
       setBaseline({ json: JSON.stringify(newState ?? currentState) })
-      setIsDirty(false)
+      setIsDirty(stillDirty)
     },
-    [currentState]
+    [currentState, setBaseline]
   )
 
   // Whether any of the given top-level keys differ from the captured baseline.
@@ -73,10 +89,21 @@ export function useDirtyTracking<T>(
     [currentState, baseline]
   )
 
-  const hasUnsavedChanges = useCallback((): boolean => {
-    const { currentState: state, baseline: saved } = latest.current
-    return saved !== null && JSON.stringify(state) !== saved.json
-  }, [])
+  const getBaseline = useCallback(
+    (): T | null => (baselineRef.current ? (JSON.parse(baselineRef.current.json) as T) : null),
+    []
+  )
 
-  return { isDirty, resetDirty, getDirtySubset, hasUnsavedChanges }
+  const hasUnsavedChanges = useCallback(
+    (keys?: (keyof T)[]): boolean => {
+      const saved = getBaseline()
+      if (saved == null) return false
+      const state = currentStateRef.current
+      if (!keys) return JSON.stringify(state) !== JSON.stringify(saved)
+      return keys.some((key) => JSON.stringify(state[key]) !== JSON.stringify(saved[key]))
+    },
+    [getBaseline]
+  )
+
+  return { isDirty, resetDirty, getDirtySubset, hasUnsavedChanges, getBaseline }
 }
