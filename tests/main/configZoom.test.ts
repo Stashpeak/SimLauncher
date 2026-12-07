@@ -18,7 +18,7 @@ async function loadConfigZoomHandler() {
     CONFIG_FILE_NAME: 'config.json',
     KNOWN_GAME_KEYS: new Set(['iracing']),
     MAX_CONFIG_IMPORT_BYTES: 1024 * 1024,
-    MAX_CUSTOM_SLOTS: 20,
+    MAX_CUSTOM_SLOTS: 30,
     consumeConfigRecoveryNotice: vi.fn(() => null),
     formatConfigRecoveryNotice: vi.fn(),
     getDroppedSettingsEntries: vi.fn(() => []),

@@ -37,7 +37,7 @@ async function loadConfigModule() {
     KNOWN_GAME_KEYS: new Set(['ac', 'acc']),
     LOCAL_ONLY_STORE_KEYS: ['onboardingSeen'],
     MAX_CONFIG_IMPORT_BYTES: 1_000_000,
-    MAX_CUSTOM_SLOTS: 20,
+    MAX_CUSTOM_SLOTS: 30,
     consumeConfigRecoveryNotice: vi.fn(() => null),
     formatConfigRecoveryNotice: vi.fn(),
     getDroppedSettingsEntries: vi.fn(() => []),
@@ -473,7 +473,7 @@ test('save-profile caps widened customSlots at MAX_CUSTOM_SLOTS', async () => {
   await invokeConfigHandler('save-profile', {}, 'ac', rawProfileSet)
 
   expect(storeModule.getSupportedConfigValues).toHaveBeenCalledWith({
-    customSlots: 20,
+    customSlots: 30,
     profiles: { ac: rawProfileSet }
   })
 })
