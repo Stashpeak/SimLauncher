@@ -22,7 +22,7 @@ The app directory on simlauncher.com lists sim-racing companion apps. To suggest
 3. Run the checks under [Code style](#code-style) before you push. CI runs the same checks, plus `npm run size:check` and `npm audit --omit=dev`.
 4. Give the pull request a [Conventional Commits](https://www.conventionalcommits.org/) title, for example `fix: correct label alignment`. A workflow checks the title.
 5. Reference the issue in every commit message, for example `refs #29`. The commit hook rejects a commit without one. Commits with a `docs:` subject are exempt.
-6. Fill in the pull request template. If the change can affect what a user sees, tick one box in its "Smoke check" section and write the text after it.
+6. Fill in the pull request template. If the pull request touches anything other than tests, docs, `.github/` files, Markdown or tooling config, tick one box in its "Smoke check" section and write the text after it. "Needs no manual check" with a reason is a normal answer for an internal change.
 7. If you are not the maintainer, agree to the [Contributor License Agreement](#contributor-license-agreement). A pull request cannot be merged without it.
 
 ## AI assistance
