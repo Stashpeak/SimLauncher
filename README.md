@@ -86,7 +86,7 @@ In that case, your current setup is already simple enough.
 - Per-game profiles with drag-to-reorder launch order
 - Integrated auto-updates to stay current with the latest features
 - Optional auto-launch of the game itself
-- 1–20 configurable custom app slots with editable names
+- 1–30 configurable custom app slots with editable names
 - Configurable launch delay between apps (1s / 1.5s / 2s presets, or custom up to 30s)
 - Automotive-themed accent color presets and a custom color picker
 - Light, dark, and system theme modes
@@ -116,7 +116,7 @@ Assetto Corsa, Assetto Corsa Competizione, Assetto Corsa Evo, Assetto Corsa Rall
 ## Supported Utilities
 
 **Built-in:** Track Titan, SimHub, Crew Chief, Trading Paints, Garage 61, Second Monitor.
-**Anything else** - overlays, telemetry tools, wheelbase software - goes in up to 20 user-added custom app slots, each launched the same way.
+**Anything else** - overlays, telemetry tools, wheelbase software - goes in up to 30 user-added custom app slots, each launched the same way.
 
 ---
 

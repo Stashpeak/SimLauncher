@@ -483,6 +483,46 @@ test('sanitizeImportedConfig sanitizes profile sets and tracked process paths', 
   })
 })
 
+// #1040: the limit is 30. A config filled to it imports whole, slot 30's path,
+// name, arguments and profile entry included, and anything past it is dropped.
+test('sanitizeImportedConfig keeps all 30 custom slots and drops a 31st', async () => {
+  const { sanitizeImportedConfig } = await loadStoreModule()
+  const result = sanitizeImportedConfig({
+    customSlots: 31,
+    appPaths: { customapp30: 'C:/Tools/Thirty.exe', customapp31: 'C:/Tools/ThirtyOne.exe' },
+    appNames: { customapp30: 'Thirty', customapp31: 'Thirty-one' },
+    appArgs: { customapp30: '--thirty', customapp31: '--thirty-one' },
+    profiles: {
+      ac: {
+        activeProfileId: 'default',
+        profiles: [
+          {
+            id: 'default',
+            name: 'Default',
+            utilities: [
+              { id: 'customapp30', enabled: true },
+              { id: 'customapp31', enabled: true }
+            ]
+          }
+        ]
+      }
+    }
+  })
+
+  expect(result).toMatchObject({
+    customSlots: 30,
+    appPaths: { customapp30: 'C:/Tools/Thirty.exe' },
+    appNames: { customapp30: 'Thirty' },
+    appArgs: { customapp30: '--thirty' }
+  })
+  expect(result.appPaths).not.toHaveProperty('customapp31')
+  expect(result.appNames).not.toHaveProperty('customapp31')
+  expect(result.appArgs).not.toHaveProperty('customapp31')
+  const [profile] = (result.profiles as { ac: { profiles: { utilities: unknown[] }[] } }).ac
+    .profiles
+  expect(profile.utilities).toEqual([{ id: 'customapp30', enabled: true }])
+})
+
 // #861: game arguments live on each profile, in both profile shapes, and go
 // through the same rule as app arguments. This is the one whitelist behind
 // save-profile, save-profiles, import and export, so a field it does not name

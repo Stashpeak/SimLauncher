@@ -14,7 +14,7 @@ import { isRecord } from './guards'
 // The maximum number of custom-app slots a user can configure. Shared so the
 // renderer clamp (lib/config.ts) and the store schema/sanitizer (main store.ts)
 // can never drift out of agreement.
-export const MAX_CUSTOM_SLOTS = 20
+export const MAX_CUSTOM_SLOTS = 30
 
 // Parse the slot number N out of a `customapp<N>` key or utility id. Returns
 // null for anything that is not a custom-slot reference.
