@@ -943,6 +943,7 @@ export function describeRunningAppsMonitor() {
     windowVisible: runningAppsWindowVisible,
     subscribers: runningAppsSubscribers.size,
     lastActivityAt: lastRunningAppsActivityAt,
-    lastSent: lastSentRunningApps
+    // A copy, so a caller editing the snapshot cannot rewrite the record of what was sent.
+    lastSent: lastSentRunningApps && structuredClone(lastSentRunningApps)
   }
 }

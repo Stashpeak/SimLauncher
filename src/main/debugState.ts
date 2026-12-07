@@ -46,7 +46,9 @@ function describeEffectiveProfiles() {
       trackingEnabled: isProcessTrackingEnabled(profile),
       closeAppsOnGameExit: profile.closeAppsOnGameExit === true,
       gamePosition: getGamePosition(profile),
-      secondaryExecutables: profile.trackedProcessPaths ?? [],
+      // Copied: with the in-memory fallback store this is the live array the
+      // poll and auto-close read, and the snapshot must not hand it out.
+      secondaryExecutables: [...(profile.trackedProcessPaths ?? [])],
       launchEntries: buildActiveProfileLaunchEntries(gameKey).map(({ key, path, args }) => ({
         key,
         path,

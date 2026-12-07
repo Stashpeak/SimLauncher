@@ -115,7 +115,7 @@ test('reports a launch, the handoff a game close would cancel with it, and the e
   const snapshot = buildDebugState()
 
   expect(snapshot.processState.activeLaunches).toEqual([
-    expect.objectContaining({ gameKey: 'lmu', aborted: false, handoffIdsCancelledByGameClose: [7] })
+    expect.objectContaining({ gameKey: 'lmu', aborted: false, sameGameHandoffIds: [7] })
   ])
   expect(snapshot.processState.pendingElevatedHandoffs).toEqual([
     expect.objectContaining({ handoffId: 7, gameKey: 'lmu', appKey: 'customapp1', appPath: TOOL }),
@@ -147,6 +147,17 @@ test('reports a launch, the handoff a game close would cancel with it, and the e
   expect(cancel).not.toHaveBeenCalled()
   expect(hasPendingElevatedHandoffForPath(TOOL)).toBe(true)
   expect(runningProcesses.size).toBe(1)
+})
+
+test('the snapshot hands out a copy of the secondary executables, not the stored list', () => {
+  const vr = (storeData.profiles as { lmu: { profiles: Array<Record<string, unknown>> } }).lmu
+    .profiles[1]
+  vr.trackedProcessPaths = ['LMUSecondary.exe']
+
+  const [lmu] = buildDebugState().effectiveProfiles
+  lmu.secondaryExecutables.splice(0)
+
+  expect(vr.trackedProcessPaths).toEqual(['LMUSecondary.exe'])
 })
 
 test('a cancel predicate still receives the registered handoff object itself', () => {

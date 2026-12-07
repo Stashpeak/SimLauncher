@@ -9571,3 +9571,87 @@ test('the stub path flickering back must not drop a handed-off game to idle (#96
     expect.objectContaining({ path: 'GameStandIn.exe', gameKey: 'ac', tracked: true })
   ])
 })
+
+// #867: the debug snapshot's launch-gate and running-apps sections, read
+// through the real launch loop and the real poll rather than seeded state.
+test('the debug launch gate shows a running sequence, a late handoff outcome and the post-launch block (#867)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Tools/App2.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+    storeData.launchDelayMs = 5000
+
+    const { launchProfileApps, killLaunchedApps } = await loadProcessModulesWithStore({
+      appPaths: { admin: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/App2.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS, describeLaunchGate } =
+      await import('../../src/main/processes/spawn')
+
+    const launchPromise = launchProfileApps(sender, 'ac', [
+      'C:/Tools/Admin Tool.exe',
+      'C:/Tools/App2.exe'
+    ])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    expect(describeLaunchGate().sequencesRunning).toEqual(['ac'])
+
+    // Close Apps kills the still-pending host after the grace window, so its
+    // true outcome can only travel through `lateElevatedOutcomes`.
+    const killPromise = killLaunchedApps('ac')
+    await vi.advanceTimersByTimeAsync(0)
+    await killPromise
+    expect(describeLaunchGate().lateElevatedOutcomes).toEqual([
+      expect.objectContaining({ appPath: 'C:/Tools/Admin Tool.exe', outcome: 'cancelled' })
+    ])
+
+    await launchPromise
+    expect(describeLaunchGate().sequencesRunning).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // A completed launch blocks the next one; the snapshot reports the remainder.
+  const dateNow = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+  try {
+    markExistingPath('C:/Tools/SimHub.exe')
+    const { launchProfileApps } = await loadProcessModules()
+    const { describeLaunchGate } = await import('../../src/main/processes/spawn')
+    await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+    dateNow.mockReturnValue(12_000)
+    expect(describeLaunchGate().postLaunchBlockRemainingMs).toBe(8000)
+  } finally {
+    dateNow.mockRestore()
+  }
+})
+
+test('the debug running-apps section holds what the renderer was last sent (#867)', async () => {
+  const webContents = createMockWebContents()
+  markExistingPath('C:/Games/AssettoCorsa.exe')
+  const { subscribeRunningApps, publishRunningApps } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+    },
+    gamePaths: { ac: 'C:/Games/AssettoCorsa.exe' }
+  })
+  const { describeRunningAppsMonitor } = await import('../../src/main/processes/running')
+
+  const initial = await subscribeRunningApps(asWebContents(webContents))
+  expect(describeRunningAppsMonitor()).toMatchObject({ subscribers: 1, lastSent: initial })
+
+  processNames.add('assettocorsa.exe')
+  await publishRunningApps('scan')
+  const sent = webContents.send.mock.calls.at(-1)?.[1]
+  expect(describeRunningAppsMonitor().lastSent).toEqual(sent)
+  expect(describeRunningAppsMonitor().lastSent?.apps).toEqual([
+    expect.objectContaining({ path: 'C:/Games/AssettoCorsa.exe', role: 'game' })
+  ])
+
+  // A scan the change-gate suppresses sent nothing, so the section must not move.
+  await publishRunningApps('scan')
+  expect(describeRunningAppsMonitor().lastSent).toEqual(sent)
+
+  // A copy: editing what the snapshot returned does not rewrite the record.
+  describeRunningAppsMonitor().lastSent?.apps.splice(0)
+  expect(describeRunningAppsMonitor().lastSent?.apps).toHaveLength(1)
+})

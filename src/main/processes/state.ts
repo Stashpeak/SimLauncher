@@ -516,9 +516,11 @@ export function describeProcessState(now = Date.now()) {
       gameKey,
       aborted: controller.signal.aborted,
       generation: getLaunchGeneration(gameKey),
-      // What a whole-game Close Apps on this row cancels besides the sequence:
-      // `cancelPendingElevatedHandoffs(gameKey)` selects by game key alone.
-      handoffIdsCancelledByGameClose: handoffs
+      // The handoffs registered for this game. A whole-game Close Apps cancels
+      // them only while the game's active profile tracks processes
+      // (`killLaunchedApps`, #591), which the snapshot's effective profile
+      // shows; this module has no profile knowledge to apply that itself.
+      sameGameHandoffIds: handoffs
         .filter((handoff) => handoff.gameKey === gameKey)
         .map((handoff) => handoff.handoffId)
     })),
