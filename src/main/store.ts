@@ -49,7 +49,12 @@ const PROFILE_BOOLEAN_KEYS = [
 const StoreConstructor =
   typeof Store === 'function' ? Store : (Store as unknown as { default: typeof Store }).default
 
-const STORE_OPTIONS = {
+/**
+ * The options every store instance is built with. Exported for the tests that
+ * run the recovery ladder against the real electron-store (#1081); nothing else
+ * should build a second store from them.
+ */
+export const STORE_OPTIONS = {
   projectName: 'SimLauncher',
   schema: {
     appPaths: { type: 'object', default: {} },
@@ -129,14 +134,17 @@ export function formatConfigRecoveryNotice(notice: ConfigRecoveryNotice): {
 
 // Move an unreadable config file aside so the user can recover/inspect it,
 // returning the backup path (or null when there was nothing to move). The
-// default electron-store file is config.json in userData.
-function quarantineCorruptConfig(): string | null {
+// default electron-store file is config.json in userData; `dirOverride` exists
+// only so the real-library tests can point it at a temp folder (#1081).
+export function quarantineCorruptConfig(dirOverride?: string): string | null {
   try {
-    const file = path.join(app.getPath('userData'), 'config.json')
+    // Resolved inside the try, not as a default parameter: a throw from
+    // getPath must stay a null return, as it was, not escape into the ladder.
+    const file = path.join(dirOverride ?? app.getPath('userData'), 'config.json')
     if (!fs.existsSync(file)) {
       return null
     }
-    const backup = path.join(app.getPath('userData'), `config.corrupt-${Date.now()}.json`)
+    const backup = path.join(path.dirname(file), `config.corrupt-${Date.now()}.json`)
     fs.renameSync(file, backup)
     return backup
   } catch {
@@ -247,7 +255,7 @@ function ensureStore(): StoreInstance {
             ? { ...STORE_OPTIONS, clearInvalidConfig: true }
             : STORE_OPTIONS) as ConstructorParameters<typeof StoreConstructor>[0]
         ),
-      quarantineCorruptConfig,
+      () => quarantineCorruptConfig(),
       createInMemoryFallbackStore
     )
     storeInstance = built.store
