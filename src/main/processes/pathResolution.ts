@@ -77,6 +77,17 @@ export function resetPathResolutionCache(): void {
 }
 
 /**
+ * The pid-to-path answers the poll is working from, for the debug snapshot
+ * (#867). `null` is "Windows would not say", which is not the same as absent.
+ */
+export function describePathResolution() {
+  return {
+    resolvedPidPaths: Object.fromEntries(resolvedPidPaths),
+    nameResolvedAt: Object.fromEntries(nameResolvedAt)
+  }
+}
+
+/**
  * Drop everything the latest snapshot says is gone.
  *
  * A PID that is no longer running cannot be running at a different path, so an

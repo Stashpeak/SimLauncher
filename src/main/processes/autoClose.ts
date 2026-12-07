@@ -25,7 +25,14 @@ export { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS }
 // first observation after startup (or after the observer is re-registered) can
 // never look like an exit. The set lives in state.ts so that registering a
 // launch can clear it synchronously; see the comment there.
-const pendingAutoCloses = new Map<string, ReturnType<typeof setTimeout>>()
+//
+// The arming and its deadline (on the performance.now() clock) ride along with
+// the timer only so the debug snapshot can show them (#867); the timer's own
+// closure is what acts.
+const pendingAutoCloses = new Map<
+  string,
+  { timer: ReturnType<typeof setTimeout>; armed: ArmedSnapshot; deadline: number }
+>()
 
 /**
  * Whether auto-close may act on this game right now. Re-checked immediately
@@ -202,9 +209,9 @@ function isAnyRunning(exeNames: Set<string>, processNames: Set<string>): boolean
 }
 
 function cancelPendingAutoClose(gameKey: string): void {
-  const timer = pendingAutoCloses.get(gameKey)
-  if (timer) {
-    clearTimeout(timer)
+  const pending = pendingAutoCloses.get(gameKey)
+  if (pending) {
+    clearTimeout(pending.timer)
     pendingAutoCloses.delete(gameKey)
   }
 }
@@ -363,9 +370,10 @@ export const observeProcessScan: ProcessScanObserver = ({
       }
 
       const armed = captureArming(gameKey, seenRunningSince)
-      pendingAutoCloses.set(
-        gameKey,
-        setTimeout(() => {
+      pendingAutoCloses.set(gameKey, {
+        armed,
+        deadline: performance.now() + AUTO_CLOSE_GRACE_MS,
+        timer: setTimeout(() => {
           // Caught here rather than left to `void`: a rejection from the read
           // or the kill would otherwise surface as an unhandled rejection with
           // no indication which game it came from.
@@ -375,7 +383,39 @@ export const observeProcessScan: ProcessScanObserver = ({
             writeAppErrorLog('autoClose', `[${gameKey}] Auto-close failed: ${detail}`)
           })
         }, AUTO_CLOSE_GRACE_MS)
-      )
+      })
+    }
+  })
+}
+
+/**
+ * Auto-close's decision inputs per configured game, for the debug snapshot
+ * (#867). Read-only: it evaluates the same predicates the observer does but
+ * arms, cancels and consumes nothing.
+ */
+export function describeAutoClose(now = performance.now()) {
+  const gameKeys = new Set([
+    ...Object.keys(getStoredProfiles()),
+    ...Object.keys(getStoredStringRecord('gamePaths'))
+  ])
+
+  return Array.from(gameKeys, (gameKey) => {
+    const pending = pendingAutoCloses.get(gameKey)
+    const seenRunningSince = gamesSeenRunning.get(gameKey)
+    return {
+      gameKey,
+      armed: isAutoCloseArmed(gameKey),
+      contestedExeName: hasContestedExeName(gameKey),
+      watchedExeNames: Array.from(getArmedGameExeNames(gameKey)),
+      seenRunningForMs: seenRunningSince === undefined ? undefined : now - seenRunningSince,
+      pendingClose: pending && {
+        firesInMs: Math.max(0, pending.deadline - now),
+        armedProfileId: pending.armed.profileId,
+        armedExeNames: Array.from(pending.armed.exeNames),
+        armedLaunchGeneration: pending.armed.launchGeneration,
+        // False means the timer will fire and then do nothing (`isSameArming`).
+        stillSameArming: isSameArming(gameKey, pending.armed)
+      }
     }
   })
 }

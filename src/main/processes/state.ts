@@ -132,13 +132,19 @@ export interface PendingElevatedHandoff {
   cancel: () => void
 }
 
-const pendingElevatedHandoffs = new Map<number, PendingElevatedHandoff>()
+// `registeredAt` is wall-clock and read only by the debug snapshot (#867), as
+// the handoff's age. Stored beside the entry rather than on it, so a caller's
+// `matches` predicate still receives exactly the object it registered.
+const pendingElevatedHandoffs = new Map<
+  number,
+  { entry: PendingElevatedHandoff; registeredAt: number }
+>()
 
 export function registerPendingElevatedHandoff(
   handoffId: number,
   entry: PendingElevatedHandoff
 ): void {
-  pendingElevatedHandoffs.set(handoffId, entry)
+  pendingElevatedHandoffs.set(handoffId, { entry, registeredAt: Date.now() })
 }
 
 export function unregisterPendingElevatedHandoff(handoffId: number): void {
@@ -156,7 +162,7 @@ export function unregisterPendingElevatedHandoff(handoffId: number): void {
 export function hasPendingElevatedHandoffForPath(appPath: string): boolean {
   const wanted = normalizePathForComparison(appPath)
   return Array.from(pendingElevatedHandoffs.values()).some(
-    (handoff) => normalizePathForComparison(handoff.appPath) === wanted
+    ({ entry }) => normalizePathForComparison(entry.appPath) === wanted
   )
 }
 
@@ -189,7 +195,7 @@ export function cancelPendingElevatedHandoffs(
   gameKey?: string,
   matches?: (entry: PendingElevatedHandoff) => boolean
 ): void {
-  pendingElevatedHandoffs.forEach((entry, handoffId) => {
+  pendingElevatedHandoffs.forEach(({ entry }, handoffId) => {
     if (gameKey !== undefined && entry.gameKey !== gameKey) {
       return
     }
@@ -487,4 +493,66 @@ export function dismissAppIcon(appPath: string, gameKey?: string): void {
   const normalizedPath = normalizePathForComparison(appPath)
   processNameMismatchWarnings.delete(normalizedPath)
   unclosedProcesses.delete(getUnclosedProcessKey(gameKey, appPath, getExeName(appPath)))
+}
+
+/**
+ * Everything this module holds, as plain data, for the debug snapshot (#867).
+ * Read-only: it copies out of the registries and never prunes, aborts or
+ * consumes, so taking a snapshot cannot change the state it reports. The
+ * cancel callbacks and process handles stay behind; only what a guard reads
+ * goes out.
+ */
+export function describeProcessState(now = Date.now()) {
+  const handoffs = Array.from(pendingElevatedHandoffs, ([handoffId, { entry, registeredAt }]) => ({
+    handoffId,
+    gameKey: entry.gameKey,
+    appKey: entry.appKey,
+    appPath: entry.appPath,
+    ageMs: now - registeredAt
+  }))
+
+  return {
+    activeLaunches: Array.from(activeLaunchControllers, ([gameKey, controller]) => ({
+      gameKey,
+      aborted: controller.signal.aborted,
+      generation: getLaunchGeneration(gameKey),
+      // The handoffs registered for this game. A whole-game Close Apps cancels
+      // them only while the game's active profile tracks processes
+      // (`killLaunchedApps`, #591), which the snapshot's effective profile
+      // shows; this module has no profile knowledge to apply that itself.
+      sameGameHandoffIds: handoffs
+        .filter((handoff) => handoff.gameKey === gameKey)
+        .map((handoff) => handoff.handoffId)
+    })),
+    launchGenerations: Object.fromEntries(launchGenerations),
+    pendingElevatedHandoffs: handoffs,
+    strandedConsentPrompts,
+    gamesHeldDuringClose: Object.fromEntries(closingGameKeys),
+    // performance.now() values, so only meaningful against each other and
+    // against the auto-close section, which reports on the same clock.
+    gamesSeenRunningSince: Object.fromEntries(gamesSeenRunning),
+    runningProcesses: Array.from(runningProcesses, ([key, entry]) => ({
+      key,
+      pid: entry.process.pid,
+      path: entry.path,
+      name: entry.name,
+      gameKey: entry.gameKey,
+      isGame: entry.isGame
+    })),
+    unclosedProcesses: Array.from(unclosedProcesses, ([key, entry]) => ({ key, ...entry })),
+    adoptedCompanionOwners: Array.from(adoptedCompanionOwners, ([key, claim]) => ({
+      key,
+      ...claim
+    })),
+    processNameMismatchWarnings: Array.from(processNameMismatchWarnings, ([key, entry]) => ({
+      key,
+      path: entry.path,
+      gameKey: entry.gameKey,
+      isGame: entry.isGame,
+      handedOffTo: entry.handedOffTo,
+      expiresAt: entry.expiresAt,
+      namesRunningAtLaunch: entry.namesRunningAtLaunch && Array.from(entry.namesRunningAtLaunch)
+    })),
+    suppressedProcessNameMismatchWarnings: Array.from(suppressedProcessNameMismatchWarnings)
+  }
 }

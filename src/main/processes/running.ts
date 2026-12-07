@@ -113,6 +113,10 @@ let lastRunningAppsSnapshot = ''
 // external session would wrongly back off to SLOW. #672
 let lastPublishedRunningAppsCount = 0
 let publishRunningAppsPromise: Promise<RunningAppsChangedPayload | null> | undefined
+// What the renderer was last told, kept only for the debug snapshot (#867). A
+// fresh `collectRunningAppsSnapshot` would be more current, but it prunes
+// records as it goes, and a debug read must not change what it reports.
+let lastSentRunningApps: RunningAppsChangedPayload | undefined
 
 /**
  * Identify game keys whose configured game exe is running externally (i.e. the
@@ -751,6 +755,7 @@ async function publishRunningAppsInternal(
     reason,
     updatedAt: Date.now()
   }
+  lastSentRunningApps = payload
   emitRunningAppsChanged(payload)
   return payload
 }
@@ -918,14 +923,27 @@ export async function subscribeRunningApps(
   // This bootstrap answer is the one that matters most for #673: after a
   // restart it is the FIRST thing the row learns, and before this change it
   // could only ever say "nothing here".
-  return {
+  lastSentRunningApps = {
     apps,
     closableGameKeys: Array.from(closableGameKeys),
     reason: 'initial',
     updatedAt: Date.now()
   } satisfies RunningAppsChangedPayload
+  return lastSentRunningApps
 }
 
 export function unsubscribeRunningApps(webContents: WebContents): void {
   removeRunningAppsSubscriber(webContents)
+}
+
+/** The poll's cadence inputs and the last list sent to the renderer, for the debug snapshot (#867). */
+export function describeRunningAppsMonitor() {
+  return {
+    monitorActive: runningAppsMonitorActive,
+    windowVisible: runningAppsWindowVisible,
+    subscribers: runningAppsSubscribers.size,
+    lastActivityAt: lastRunningAppsActivityAt,
+    // A copy, so a caller editing the snapshot cannot rewrite the record of what was sent.
+    lastSent: lastSentRunningApps && structuredClone(lastSentRunningApps)
+  }
 }
