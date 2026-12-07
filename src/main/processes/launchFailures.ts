@@ -28,6 +28,11 @@ import type { LaunchFailureReason } from './types'
  * for completeness: a non-win32 caller, or a future Node whose error shape
  * differs).
  *
+ * Re-measured on Electron 45.6.1 (Node 24.23.0, libuv 1.52.1) in the packaged
+ * app, with the same four fixtures plus an exe whose manifest requires admin:
+ * identical codes, and that exe gives `EACCES` without showing a UAC prompt
+ * (#1076). Re-run it on every Electron bump that moves Node or libuv.
+ *
  * Deliberately not called on the elevated handoff's own failure: `error.code`
  * there is `1` for every failure (#953), so there is nothing to classify and
  * the call site sets `elevation_failed` directly instead of routing a
