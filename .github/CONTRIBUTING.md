@@ -15,6 +15,8 @@ Thanks for your interest in SimLauncher. Small fixes are welcome. This page cove
 
 The app directory on simlauncher.com lists sim-racing companion apps. To suggest an app, or to correct an existing listing, use the "Submit an app to the directory" or "Correct a listing" form on the [new issue page](https://github.com/Stashpeak/SimLauncher/issues/new/choose). No code and no agreement is needed for that.
 
+An app is considered for a listing once it has three months of dated public releases, counted from its own first release. After that it is reviewed like any other submission, and a listing is still a judgement call.
+
 ## Proposing a code change
 
 1. Open an issue first, or comment on an existing one, and say what you want to change. This avoids work on something that will not be merged. A typo or a one-line fix can go straight to a pull request.
@@ -48,6 +50,8 @@ contributions to SimLauncher.
 
 Full name:
 ```
+
+If you are under 18, your parent or legal guardian adds a comment on the same pull request with their full name and the sentence "I am the parent or legal guardian of the contributor and I agree to the SimLauncher Individual Contributor License Agreement, version 1.0, on their behalf."
 
 You only need to do this once. A pull request from an outside contributor cannot be merged without it, however small the change. Issues, app directory submissions and comments do not need it.
 
