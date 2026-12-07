@@ -45,7 +45,7 @@ interface ProbeApi {
 function Probe({ onRender }: { onRender: (api: ProbeApi) => void }) {
   const bundle = useSettingsState()
   const themeRef = useRef({ setThemeMode: () => {} })
-  const { isDirty, resetDirty, getDirtySubset } = useDirtyTracking(
+  const { isDirty, resetDirty, getDirtySubset, hasUnsavedChanges } = useDirtyTracking(
     bundle.currentSettingsState,
     bundle.state.loading
   )
@@ -53,6 +53,7 @@ function Probe({ onRender }: { onRender: (api: ProbeApi) => void }) {
     themeRef,
     latestSettingsObjects: bundle.latestSettingsObjects,
     resetDirty,
+    hasUnsavedChanges,
     ...bundle.setters
   })
 

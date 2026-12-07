@@ -26,6 +26,7 @@ interface UseSettingsLoadArgs {
   themeRef: MutableRefObject<{ setThemeMode: (mode: ThemeMode) => void }>
   latestSettingsObjects: MutableRefObject<SettingsObjectRecords>
   resetDirty: (state?: SettingsStateSnapshot) => void
+  hasUnsavedChanges: () => boolean
   setLoading: (loading: boolean) => void
   setAppPaths: (appPaths: Record<string, string>) => void
   setAppNames: (appNames: Record<string, string>) => void
@@ -56,6 +57,7 @@ export function useSettingsLoad({
   themeRef,
   latestSettingsObjects,
   resetDirty,
+  hasUnsavedChanges,
   setLoading,
   setAppPaths,
   setAppNames,
@@ -236,13 +238,22 @@ export function useSettingsLoad({
       // reloading: it refreshes our profiles copy (which the settings save
       // writes back to the store) so it can't resurrect deleted profiles.
       if (payload.reason === 'save-settings' || payload.reason === 'save-profiles') return
+      // Nor over unsaved edits, which a reload would replace with the stored
+      // values the user changed (#1100). The one way a profile save lands
+      // while Settings is unsaved is Save All with a profile editor that
+      // live-sync dirtied: the editor saves first, and Settings' own save
+      // right after writes every field and the whole profiles copy, which
+      // supersedes the editor's write. Reloading in between reverted the
+      // theme and the rest on screen, and the next save wrote them to disk.
+      // An imported config still replaces everything.
+      if (payload.reason !== 'import-config' && hasUnsavedChanges()) return
       // Re-baseline from the EXACT snapshot that was loaded. resetDirty()
       // without arguments would serialize a previous render's currentState and
       // leave a phantom dirty diff on whatever the reload changed — that was
       // the ghost "Utility Apps" dot after every profile save (#480).
       void loadSettingsFromStore().then((snapshot) => resetDirty(snapshot))
     })
-  }, [loadSettingsFromStore, resetDirty])
+  }, [hasUnsavedChanges, loadSettingsFromStore, resetDirty])
 
   return { loadSettingsFromStore }
 }

@@ -16,7 +16,7 @@
     "src/main/window.ts": 311,
     "src/renderer/src/App.tsx": 405,
     "src/renderer/src/components/game-list/GameRow.tsx": 586,
-    "src/renderer/src/components/settings/SettingsContext.tsx": 486,
+    "src/renderer/src/components/settings/SettingsContext.tsx": 488,
     "src/renderer/src/hooks/useProfileEditor.tsx": 652
   },
   "exclusions": {

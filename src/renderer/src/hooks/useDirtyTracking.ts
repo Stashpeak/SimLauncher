@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 /**
  * A simple hook to track if a state object has changed from its initial value.
@@ -8,6 +8,12 @@ export interface UseDirtyTrackingResult<T> {
   isDirty: boolean
   resetDirty: (newState?: T) => void
   getDirtySubset: (keys: (keyof T)[]) => boolean
+  /**
+   * Whether the latest rendered state differs from the baseline, read at call
+   * time. Stable identity, for long-lived listeners that must not act on a
+   * render's stale isDirty (#1100).
+   */
+  hasUnsavedChanges: () => boolean
 }
 
 export function useDirtyTracking<T>(
@@ -24,6 +30,8 @@ export function useDirtyTracking<T>(
   // what getDirtySubset derives at render time (#480 — the ghost section dot
   // with no save bar).
   const [baseline, setBaseline] = useState<{ json: string } | null>(null)
+  const latest = useRef({ currentState, baseline })
+  latest.current = { currentState, baseline }
 
   useEffect(() => {
     // Capture the baseline once loading has finished.
@@ -65,5 +73,10 @@ export function useDirtyTracking<T>(
     [currentState, baseline]
   )
 
-  return { isDirty, resetDirty, getDirtySubset }
+  const hasUnsavedChanges = useCallback((): boolean => {
+    const { currentState: state, baseline: saved } = latest.current
+    return saved !== null && JSON.stringify(state) !== saved.json
+  }, [])
+
+  return { isDirty, resetDirty, getDirtySubset, hasUnsavedChanges }
 }

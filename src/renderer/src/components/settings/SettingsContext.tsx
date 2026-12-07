@@ -95,7 +95,8 @@ export function SettingsProvider({
     currentSettingsState
   } = useSettingsState()
 
-  const { isDirty, resetDirty, getDirtySubset } = useDirtyTracking(currentSettingsState, loading)
+  const dirtyTracking = useDirtyTracking(currentSettingsState, loading)
+  const { isDirty, resetDirty, getDirtySubset } = dirtyTracking
 
   const dirtySections = useMemo(
     () => ({
@@ -131,6 +132,7 @@ export function SettingsProvider({
     themeRef,
     latestSettingsObjects,
     resetDirty,
+    hasUnsavedChanges: dirtyTracking.hasUnsavedChanges,
     setLoading,
     setAppPaths,
     setAppNames,
