@@ -37,7 +37,7 @@ SimLauncher itself is developed with AI assistance and human review on every cha
 
 SimLauncher is released under GPL-3.0, and that stays. Outside contributors are asked to agree to a Contributor License Agreement (CLA). You keep the copyright in your contribution and give the maintainer a broad licence to it. This lets the maintainer keep the ability to license the project under other terms in addition to GPL-3.0, and to defend the licence.
 
-The full text is in [CLA.md](../CLA.md). It is for individuals. Please read it before you agree.
+The full text is in [CLA.md](../CLA.md). It is for individuals. Please read it before you agree. By agreeing you confirm that you are at least 18 years old, or that your parent or legal guardian has agreed on your behalf.
 
 To agree, paste this statement into the description of your first pull request and fill in your name:
 
