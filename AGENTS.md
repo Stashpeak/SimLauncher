@@ -50,6 +50,15 @@ Electron desktop app for simracing enthusiasts — React + TypeScript + Tailwind
 
 `npm run size:check` runs in the required `build` job and fails when a file that is already large gets larger. Ceilings live in [`scripts/size-budget.json`](scripts/size-budget.json); any `src/` TypeScript file at or above 300 lines of code needs an entry there, or an exclusion with a written reason. CSS is not covered, so `App.css` is invisible to the gate today (#921). It counts **code** only, so blank and comment-only lines are free: add the comment. **Raising a ceiling is allowed — edit the number in the same PR**, because the gate does not forbid growth, it makes growth show up in a diff. The current numbers are not an endorsement; `GameRow.tsx` was cut to 403 lines by #340 and is over 800 today. A refactor PR should lower its file's number, and nothing forces it to. See #918.
 
+## Release production audit
+
+`npm run audit:prod` runs in `release.yml` right after `npm ci`, ahead of the runtime audit below. It is `npm audit --omit=dev` with the outcome classified, because the bare command exited 1 both for an advisory and for a registry it could not reach, so a 503 on release day stopped the release looking like a vulnerability (#920). Same transport rules as the runtime audit: three short attempts, and an answer is told from an outage by `auditReportVersion`, never by the error text.
+
+- **Exit 1: a production dependency has an advisory.** Same rule as the bare command, any finding fails. Update the package (`npm audit fix`, or an `overrides` entry), merge, then move the tag as described below; a re-run checks out the same commit.
+- **Exit 2: could not check.** npm gave no answer, which says nothing about the dependencies: re-run once the registry recovers. If it says npm answered in a form the script cannot read, a re-run repeats it, so update `scripts/auditProductionDeps.mjs`.
+
+The `audit` job in `ci.yml` still runs the bare command. It is not a required check, so an outage there turns nothing red that blocks a merge.
+
 ## Release runtime audit
 
 `npm run audit:runtime` runs in `release.yml` after `npm ci` and before anything is built or signed. Run it at the start of a smoke run too, so a new advisory surfaces before the smoke rather than at the tag. `electron` is a devDependency, so the `npm audit --omit=dev` steps never see it, yet it is the runtime the installer ships: 1.2.3 went out with five high advisories past a green audit (#998). It runs `npm audit --json` with devDependencies included and forced online, since an `omit=dev` or `offline` setting would otherwise return an empty report that reads as a pass, and judges only advisories filed against the `electron` package itself. It is deliberately not in `ci.yml`, where an upstream advisory would turn every open PR red at once (#993).
@@ -61,7 +70,7 @@ Electron desktop app for simracing enthusiasts — React + TypeScript + Tailwind
 ## Tooling facts that get guessed wrong
 
 - The package manager is **npm**. There is no pnpm and no yarn; `package-lock.json` is the only lockfile. Never generate a `pnpm-lock.yaml`.
-- Dependency pins live in the `overrides` block of [`package.json`](package.json), which is npm-specific. `npm audit --omit=dev` runs inside the required `build` job, so a stale override fails CI for the whole repo, not just one PR.
+- Dependency pins live in the `overrides` block of [`package.json`](package.json), which is npm-specific. `npm audit --omit=dev` runs in CI's `audit` job, which is not required, and as `npm run audit:prod` before every release, where a finding stops the release.
 - This is a fixed-size desktop window, not a website. Skip-to-content links, breadcrumbs, viewport breakpoints and mobile responsive behaviour do not apply.
 - There is no database, no HTTP API and no server. N+1 queries, indexes, pagination, connection pooling and payload compression have nothing to point at here.
 - Do not create `.jules/` or `.Jules/` scratch files. They are gitignored, so they only add noise to a diff.

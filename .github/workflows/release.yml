@@ -38,8 +38,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Exit 1 is an advisory in a production dependency. Exit 2 is could not
+      # check: npm gave no answer after three short attempts, which says
+      # nothing about the dependencies, so re-run once the registry recovers.
+      # The bare `npm audit --omit=dev` this replaced exited 1 for both (#920).
       - name: Audit production dependencies
-        run: npm audit --omit=dev
+        run: npm run audit:prod
 
       # electron is a devDependency, so --omit=dev above never sees it, yet it
       # is the runtime the installer embeds: 1.2.3 shipped five high advisories
