@@ -247,7 +247,7 @@ test('sanitizeImportedConfig filters path, name, args, and prototype pollution k
         iracing: ' C:/Games/iRacing/iRacingSim64DX11.exe ',
         unknown: 'C:/Games/Unknown.exe',
         acc: 'C:/Games/ACC/readme.txt',
-        __proto__: 'C:/Games/Polluted.exe'
+        ['__proto__']: 'C:/Games/Polluted.exe'
       },
       appPaths: {
         simhub: 'C:/Tools/SimHub.exe',
@@ -304,7 +304,7 @@ test('sanitizeSettingsPatch filters object settings like config import', async (
         iracing: ' C:/Games/iRacing/iRacingSim64DX11.exe ',
         unknown: 'C:/Games/Unknown.exe',
         acc: 'C:/Games/ACC/readme.txt',
-        __proto__: 'C:/Games/Polluted.exe'
+        ['__proto__']: 'C:/Games/Polluted.exe'
       },
       appPaths: {
         simhub: 'C:/Tools/SimHub.exe',
