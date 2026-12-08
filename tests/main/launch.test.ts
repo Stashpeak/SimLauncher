@@ -125,6 +125,8 @@ vi.mock('../../src/main/processes', async () => {
     // registry half of the gate reads the real (empty-at-handler-entry)
     // registry, so it passes too.
     isAnyLaunchActive: () => false,
+    // No settle window either; ipcLaunch.test.ts covers the refusal (#875).
+    getLaunchSettleRefusal: () => undefined,
     hasOtherActiveLaunchControllers: state.hasOtherActiveLaunchControllers
   }
 })

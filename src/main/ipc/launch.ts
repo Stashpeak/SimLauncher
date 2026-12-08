@@ -7,6 +7,7 @@ import {
 } from '../profiles'
 import {
   type KillResult,
+  getLaunchSettleRefusal,
   getRunningApps,
   hasOtherActiveLaunchControllers,
   isAnyLaunchActive,
@@ -252,6 +253,18 @@ export function registerLaunchHandlers(): void {
       // sits between this check and the registration, so the pair is atomic.
       if (isAnyLaunchActive() || hasOtherActiveLaunchControllers()) {
         return { success: false, error: 'Another profile is already launching.' }
+      }
+
+      // The settle half of the same gate, also asked before anything is
+      // closed (#875). Left to launchProfileApps, it refused the incoming
+      // profile's start AFTER the kill phase below had closed the outgoing
+      // profile's apps, and the renderer then skipped the save: apps closed,
+      // nothing started, profile unchanged. The renderer's own copy of the
+      // window cannot be relied on to prevent it, because main arms the window
+      // after any attempted launch, failed spawns included.
+      const settleRefusal = getLaunchSettleRefusal()
+      if (settleRefusal) {
+        return { success: false, error: settleRefusal }
       }
 
       // Registered BEFORE the pre-switch scan below — covers that scan, the
