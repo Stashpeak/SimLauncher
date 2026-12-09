@@ -4162,9 +4162,14 @@ test('a spawned companion that exits before the first scan takes its claim (#853
 
 // The hazard #779 already paid for, reached one rung along by the withdrawal
 // added for #853. A host left alive by an earlier timed-out handoff keeps
-// waiting on its prompt and can settle DURING a later sequence. The recorder
-// ignores it on the run id; the withdrawal beside it must too, or a stale
-// denial deletes the claim the CURRENT run just made for the same exe.
+// waiting on its prompt and can settle DURING a later sequence. If that later
+// sequence set out to start the same exe itself, a stale denial must not
+// delete the claim the newer start depends on.
+//
+// The newer start goes through another slot (#357), because the same slot is
+// now left to the prompt still open (#873), and it comes second, so the denial
+// lands in the delay before it: no second prompt exists yet, and only the
+// claim's own record of which run started the path protects it.
 test('a stale denial from an abandoned run does not withdraw the current claim (#853)', async () => {
   vi.useFakeTimers()
   try {
@@ -4172,9 +4177,6 @@ test('a stale denial from an abandoned run does not withdraw the current claim (
     markExistingPath('C:/Tools/App2.exe')
     spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
     elevatedLaunchHangs = true
-    // Keeps run 2's loop alive past its own grace timer, so the stale callback
-    // lands while run 2 is still in flight. With a zero delay the sequence is
-    // already over and the test proves nothing.
     storeData.launchDelayMs = 5000
 
     const { launchProfileApps, runningProcesses, adoptedCompanionOwners } =
@@ -4182,7 +4184,11 @@ test('a stale denial from an abandoned run does not withdraw the current claim (
         profiles: {
           ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
         },
-        appPaths: { admin: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/App2.exe' }
+        appPaths: {
+          admin: 'C:/Tools/Admin Tool.exe',
+          customapp2: 'C:/Tools/App2.exe',
+          customapp3: 'C:/Tools/Admin Tool.exe'
+        }
       })
     const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
 
@@ -4204,10 +4210,11 @@ test('a stale denial from an abandoned run does not withdraw the current claim (
     runningProcesses.clear()
 
     const secondPromise = launchProfileApps(sender, 'ac', [
-      'C:/Tools/Admin Tool.exe',
-      'C:/Tools/App2.exe'
+      { key: 'customapp2', path: 'C:/Tools/App2.exe' },
+      { key: 'customapp3', path: 'C:/Tools/Admin Tool.exe' }
     ])
-    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    // Inside the delay after App2: run 2 has not reached the admin tool yet.
+    await vi.advanceTimersByTimeAsync(100)
     expect(adoptedCompanionOwners.has('c:\\tools\\admin tool.exe')).toBe(true)
 
     // Run 1's abandoned prompt is finally DENIED, mid-run-2.
@@ -4216,8 +4223,51 @@ test('a stale denial from an abandoned run does not withdraw the current claim (
 
     expect(adoptedCompanionOwners.has('c:\\tools\\admin tool.exe')).toBe(true)
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(5000 + ELEVATED_HANDOFF_MAX_WAIT_MS)
     await secondPromise
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The other side of the same rule (#873, CodeRabbit on #1128). A later launch
+// that found the slot still behind run 1's prompt started nothing of its own
+// and claimed the app on that prompt's word. When the prompt is denied, its
+// outcome is the only thing that can ever retire the claim, which otherwise
+// never expires and would attribute a copy the user starts by hand to this
+// game.
+test('a denied prompt a later launch was waiting on takes the claim with it (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, adoptedCompanionOwners } = await loadProcessModulesWithStore({
+      profiles: {
+        ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+      },
+      appPaths: { admin: 'C:/Tools/Admin Tool.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+    const admin = { key: 'admin', path: 'C:/Tools/Admin Tool.exe' }
+
+    const firstPromise = launchProfileApps(sender, 'ac', [admin])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    await firstPromise
+    await vi.advanceTimersByTimeAsync(11000)
+    processNames.clear()
+
+    await expect(launchProfileApps(sender, 'ac', [admin])).resolves.toMatchObject({
+      launchedCount: 0
+    })
+    expect(heldElevatedCallbacks).toHaveLength(1)
+    expect(adoptedCompanionOwners.has('c:\\tools\\admin tool.exe')).toBe(true)
+
+    heldElevatedCallbacks[0](makeAccessDeniedError())
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(adoptedCompanionOwners.has('c:\\tools\\admin tool.exe')).toBe(false)
   } finally {
     vi.useRealTimers()
   }
@@ -9472,6 +9522,105 @@ test('a launch does not start a second copy of a slot still behind its prompt (#
     await vi.advanceTimersByTimeAsync(0)
     await launch([slot1])
     expect(heldElevatedCallbacks).toHaveLength(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The waiting clause is about the end of the launch, not its start: a prompt
+// the user answers while this launch is still running is no longer waiting
+// (CodeRabbit on #1128).
+test('a slot left to an earlier prompt is not reported waiting once that prompt is answered (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Tools/Admin Two.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    spawnErrors.set('C:/Tools/Admin Two.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/Admin Two.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+    const slot1 = { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
+    const slot2 = { key: 'customapp2', path: 'C:/Tools/Admin Two.exe' }
+
+    const firstPromise = launchProfileApps(sender, 'ac', [slot1])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    await firstPromise
+    await vi.advanceTimersByTimeAsync(11000)
+    processNames.clear()
+
+    // Slot 1 is left to its first prompt; slot 2 raises its own and the
+    // sequence waits on it. Meanwhile the user denies slot 1's prompt.
+    const secondPromise = launchProfileApps(sender, 'ac', [slot1, slot2])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(heldElevatedCallbacks).toHaveLength(2)
+    heldElevatedCallbacks[0](makeAccessDeniedError())
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    const result = await secondPromise
+
+    expect(result.message).toBe('No apps were started; 1 is waiting for administrator permission.')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The path scan awaits, and a Close Apps landing in it used to be reported by
+// the loop, which the slot behind its prompt reached. That slot is filtered
+// out now, so with everything else already running the launch would answer a
+// Close Apps with a plain success (CodeRabbit on #1128). Untracked, so the tray
+// leaves the prompt alone and the filter really does remove the slot.
+test('a Close Apps during the path scan still reports the launch cancelled (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Tools/App2.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, killLaunchedApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/App2.exe' },
+      profiles: {
+        ac: {
+          activeProfileId: 'quiet',
+          profiles: [{ id: 'quiet', name: 'Quiet', trackingEnabled: false }]
+        }
+      }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+    const slot1 = { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
+    const app2 = { key: 'customapp2', path: 'C:/Tools/App2.exe' }
+
+    const firstPromise = launchProfileApps(sender, 'ac', [slot1])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    await firstPromise
+    await vi.advanceTimersByTimeAsync(11000)
+    processNames.clear()
+    // App2 is up, by name only, so the scan has to ask where it runs.
+    processNames.add('app2.exe')
+
+    const isPathScan = (call: (typeof execFileCalls)[number]) =>
+      call.command === 'powershell.exe' && call.args.includes('-Command')
+    const scansBefore = execFileCalls.filter(isPathScan).length
+    const secondPromise = launchProfileApps(sender, 'ac', [slot1, app2])
+    for (
+      let step = 0;
+      step < 50 && execFileCalls.filter(isPathScan).length === scansBefore;
+      step++
+    ) {
+      await Promise.resolve()
+    }
+    expect(execFileCalls.filter(isPathScan).length).toBeGreaterThan(scansBefore)
+
+    const killPromise = killLaunchedApps()
+    await vi.advanceTimersByTimeAsync(0)
+    await killPromise
+    const result = await secondPromise
+
+    expect(elevatedHostKills).toEqual([])
+    expect(result).toMatchObject({ success: false, cancelled: true })
   } finally {
     vi.useRealTimers()
   }

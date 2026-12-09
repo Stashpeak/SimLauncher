@@ -3,6 +3,7 @@ import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
   buildActiveProfileLaunchEntries,
   buildNamedProfileLaunchEntries,
+  getNamedProfileLeavingKeys,
   getProfileLaunchEntryId
 } from '../profiles'
 import {
@@ -307,13 +308,12 @@ export function registerLaunchHandlers(): void {
         // so (#873). `save-profile` stays the backstop for the switches the
         // renderer never sends here, and finds these already gone.
         //
-        // Entries differ by id only where the slot key differs, since both sides
-        // read the same `appPaths`, so this is the leaving slot keys.
+        // Slot membership, the rule `save-profile` uses, not the launch entries
+        // above: a slot whose path was cleared builds no entry, and its prompt
+        // would then outlive the incoming launch after all (CodeRabbit on #1128).
         const departedPromptCount = cancelDepartingHandoffs(
           gameKey,
-          fromEntries
-            .filter((entry) => !toEntryIds.has(getProfileLaunchEntryId(entry)))
-            .map((entry) => entry.key),
+          getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId),
           { except: launchController }
         )
         const { processNames: processNamesBeforeSwitch } = await readRunningProcessNames()

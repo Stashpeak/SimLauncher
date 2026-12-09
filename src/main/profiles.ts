@@ -247,13 +247,38 @@ export function getProfileSwitchLeavingKeys(
     return []
   }
 
+  return getLeavingSlotKeys(storedEntry, fromProfileId, nextEntry, toProfileId)
+}
+
+/**
+ * The same leaving slots for a switch the store does not know about yet.
+ * `switch-profile-apps` runs before the renderer saves the incoming
+ * `activeProfileId`, and is told both profile ids instead (#873). Same slot
+ * membership rule as `getProfileSwitchLeavingKeys`, so a slot whose path was
+ * cleared still counts as leaving.
+ */
+export function getNamedProfileLeavingKeys(
+  gameKey: string,
+  fromProfileId: string,
+  toProfileId: string
+): string[] {
+  const entry = getStoredProfiles()[gameKey]
+  return getLeavingSlotKeys(entry, fromProfileId, entry, toProfileId)
+}
+
+function getLeavingSlotKeys(
+  fromEntry: StoredProfileEntry | undefined,
+  fromProfileId: string,
+  toEntry: StoredProfileEntry | undefined,
+  toProfileId: string
+): string[] {
   const customSlots = store.get('customSlots')
   const utilityKeys = (entry: StoredProfileEntry | undefined, profileId: string): string[] =>
     getEnabledUtilitySlotKeys(resolveNamedProfile(entry, profileId), customSlots)
 
-  const incoming = new Set(utilityKeys(nextEntry, toProfileId))
+  const incoming = new Set(utilityKeys(toEntry, toProfileId))
 
-  return utilityKeys(storedEntry, fromProfileId).filter((key) => !incoming.has(key))
+  return utilityKeys(fromEntry, fromProfileId).filter((key) => !incoming.has(key))
 }
 
 export function buildNamedProfileLaunchEntries(

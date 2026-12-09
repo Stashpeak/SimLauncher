@@ -7,6 +7,9 @@ const killProfileApps = vi.fn()
 const readRunningProcessNames = vi.fn()
 const buildActiveProfileLaunchEntries = vi.fn()
 const buildNamedProfileLaunchEntries = vi.fn()
+// The slot-membership rule lives in profiles.ts and is pinned there against the
+// real store; here it only has to say which slots leave.
+const getNamedProfileLeavingKeys = vi.fn((): string[] => [])
 // Backed by the REAL src/main/processes/state.ts implementation (assigned in
 // loadLaunchHandlers below) rather than a bare vi.fn() stub — these tests are
 // about the IPC handlers' registration/cancellation WIRING (#716: the two
@@ -97,6 +100,7 @@ async function loadLaunchHandlers() {
   const profilesMock = {
     buildActiveProfileLaunchEntries,
     buildNamedProfileLaunchEntries,
+    getNamedProfileLeavingKeys,
     getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
       `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`
   }
@@ -132,6 +136,7 @@ beforeEach(() => {
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
+  getNamedProfileLeavingKeys.mockReturnValue([])
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
   killProfileApps.mockResolvedValue({
@@ -698,6 +703,7 @@ test('switch-profile-apps kills the leaving prompts before the incoming launch (
   buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
     profileId === 'p-from' ? [GAME_ENTRY, leaving, retained] : [GAME_ENTRY, retained, incoming]
   )
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
   const killed: string[] = []
   ;[GAME_ENTRY, leaving, retained].forEach((entry, index) => {
     state.registerPendingElevatedHandoff(9001 + index, {
@@ -721,6 +727,7 @@ test('switch-profile-apps kills the leaving prompts before the incoming launch (
     strandedConsentPrompts?: number
   }
 
+  expect(getNamedProfileLeavingKeys).toHaveBeenCalledWith('iracing', 'p-from', 'p-to')
   expect(killedBeforeLaunch).toEqual(['customapp1'])
   expect(killed).toEqual(['customapp1'])
   expect(killProfileApps).not.toHaveBeenCalled()

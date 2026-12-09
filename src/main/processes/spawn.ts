@@ -97,6 +97,9 @@ export const ELEVATED_HANDOFF_MAX_WAIT_MS = 10000
 let launchRunId = 0
 let elevatedHandoffSeq = 0
 const lateElevatedOutcomes = new Map<number, LateElevatedOutcome>()
+// Normalized path -> the run that last set out to START it, i.e. the start a
+// claim on that path rests on (#853, #873). See retireLateOutcome.
+const claimRunByPath = new Map<string, number>()
 
 function nextElevatedHandoffId(): number {
   elevatedHandoffSeq += 1
@@ -143,6 +146,31 @@ function recordLateElevatedOutcome(
   }
   lateElevatedOutcomes.set(handoffId, outcome)
   return true
+}
+
+/**
+ * A handoff that settled after its sequence stopped waiting started nothing:
+ * record that for its own run's summary, and retire the claim it backed.
+ *
+ * Two different gates, because they protect two different things. The summary
+ * write keeps the run-id check (#779): a later sequence's summary must never be
+ * coloured by an older prompt. The claim asks which run set out to START this
+ * path. It used to be the same run-id check, which was right while a later run
+ * always started its own copy: an old denial must not delete the claim a newer
+ * start depends on (#853). Since #873 a later launch can instead leave the
+ * slot to the prompt still open, and then that prompt's denial is the only
+ * thing that can ever retire the claim, which otherwise never expires.
+ */
+function retireLateOutcome(
+  runId: number,
+  handoffId: number,
+  outcome: LateElevatedOutcome,
+  gameKey: string | undefined
+): void {
+  recordLateElevatedOutcome(runId, handoffId, outcome)
+  if (claimRunByPath.get(normalizePathForComparison(outcome.appPath)) === runId) {
+    withdrawUnobservedClaim(outcome.appPath, gameKey)
+  }
 }
 
 /**
@@ -301,14 +329,15 @@ export async function launchProfileApps(
     // guarded start would refuse to start anything now anyway — but the early
     // returns below would otherwise answer a Close Apps with a plain
     // success/error that contradicts it, so the cancellation is named here.
+    const cancelledBeforeAnyStart = (): LaunchResult => ({
+      success: false,
+      cancelled: true,
+      message: 'Launch cancelled: closed apps instead.',
+      launchedCount: 0,
+      skipped
+    })
     if (launchController.signal.aborted) {
-      return {
-        success: false,
-        cancelled: true,
-        message: 'Launch cancelled: closed apps instead.',
-        launchedCount: 0,
-        skipped
-      }
+      return cancelledBeforeAnyStart()
     }
 
     if (validApps.length === 0) {
@@ -339,11 +368,17 @@ export async function launchProfileApps(
     // running, and starting it again raised a second consent prompt for the
     // same launch (#873). Launch, Relaunch missing and the switch all pass
     // through here. Still claimed below: the first prompt may yet start it.
-    const appsToLaunch = notRunning.filter(
-      (entry) => !isLaunchAwaitingElevation(gameKey, entry.key, entry.path)
-    )
-    const alreadyAwaitingCount = notRunning.length - appsToLaunch.length
+    const awaitingEarlierPrompt = (entry: ProfileLaunchEntry) =>
+      isLaunchAwaitingElevation(gameKey, entry.key, entry.path)
+    const appsToLaunch = notRunning.filter((entry) => !awaitingEarlierPrompt(entry))
+    const awaitingEntries = notRunning.filter(awaitingEarlierPrompt)
     const skippedCount = validApps.length - notRunning.length
+    // The run that will START each of these, which is what backs its claim
+    // below. Entries left to an earlier prompt are not recorded: that prompt's
+    // own outcome is what decides their claim (see retireLateOutcome).
+    appsToLaunch.forEach((entry) =>
+      claimRunByPath.set(normalizePathForComparison(entry.path), launchRunId)
+    )
     // The game is among those entries whenever the profile launches it, and it
     // used to be counted as one more app in the summary (#897). Identified by
     // key, the identity the renderer's skip warning resolves names by, which
@@ -406,6 +441,13 @@ export async function launchProfileApps(
     }
 
     if (appsToLaunch.length === 0) {
+      // Asked again, because the path scan above awaits. A Close Apps landing
+      // in it used to be reported by the loop, which a slot still behind its
+      // prompt reached; that slot is filtered out now, so nothing else would
+      // say this launch was cancelled (CodeRabbit on #1128).
+      if (launchController.signal.aborted) {
+        return cancelledBeforeAnyStart()
+      }
       return {
         success: true,
         // Two different meanings of "skipped" meet here (see LaunchResult):
@@ -418,7 +460,7 @@ export async function launchProfileApps(
           skippedCount,
           skipped.length,
           skippedGameName,
-          alreadyAwaitingCount
+          awaitingEntries.length
         ),
         launchedCount: 0,
         skippedCount,
@@ -672,7 +714,9 @@ export async function launchProfileApps(
         skippedGameName,
         startedGameName,
         awaitingElevationCount,
-        alreadyAwaitingCount
+        // Recounted, not carried over: the user may have answered that earlier
+        // prompt while this sequence ran (CodeRabbit on #1128).
+        alreadyAwaitingCount: awaitingEntries.filter(awaitingEarlierPrompt).length
       }),
       warning: elevatedWarning,
       launchedCount,
@@ -962,13 +1006,8 @@ function launchElevated(
       if (stoppedWaiting) {
         // The sequence's own withdrawal pass has already run by now: it happens
         // when the summary is built, and `stoppedWaiting` means the promise
-        // settled before this truth arrived (#853). Gated on the outcome
-        // APPLYING: a callback from an abandoned earlier run is ignored by the
-        // recorder and must not withdraw the CURRENT run's claim for the same
-        // path either, which is the #779 cross-run hazard one rung along.
-        if (recordLateElevatedOutcome(handoffRunId, handoffId, { appPath, outcome: 'cancelled' })) {
-          withdrawUnobservedClaim(appPath, gameKey)
-        }
+        // settled before this truth arrived (#853).
+        retireLateOutcome(handoffRunId, handoffId, { appPath, outcome: 'cancelled' }, gameKey)
       }
     }
     /**
@@ -1048,16 +1087,12 @@ function launchElevated(
             `${gameKey ? `[${gameKey}] ` : ''}Error launching ${appPath} as administrator${code ? ` (${code})` : ''}`
           )
           if (stoppedWaiting) {
-            if (
-              recordLateElevatedOutcome(handoffRunId, handoffId, {
-                appPath,
-                outcome: 'failed',
-                error: sentence,
-                reason
-              })
-            ) {
-              withdrawUnobservedClaim(appPath, gameKey)
-            }
+            retireLateOutcome(
+              handoffRunId,
+              handoffId,
+              { appPath, outcome: 'failed', error: sentence, reason },
+              gameKey
+            )
           }
           resolve({ status: 'failed', appPath, error: sentence, reason })
           return
