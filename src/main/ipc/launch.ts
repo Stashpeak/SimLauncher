@@ -7,6 +7,7 @@ import {
 } from '../profiles'
 import {
   type KillResult,
+  cancelDepartingHandoffs,
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs,
   getRunningApps,
@@ -298,6 +299,23 @@ export function registerLaunchHandlers(): void {
       // registered to abort (#716, #670 residual).
       const launchController = registerActiveLaunch(gameKey)
       try {
+        // The leaving slots' pending prompts die BEFORE anything of the incoming
+        // profile starts. Left to `save-profile`, which the renderer only calls
+        // once this handler has returned, they outlived the incoming launch,
+        // which can wait ten seconds on each elevated app, and a Yes in that
+        // window started an app of the profile being left with nothing to say
+        // so (#873). `save-profile` stays the backstop for the switches the
+        // renderer never sends here, and finds these already gone.
+        //
+        // Entries differ by id only where the slot key differs, since both sides
+        // read the same `appPaths`, so this is the leaving slot keys.
+        const departedPromptCount = cancelDepartingHandoffs(
+          gameKey,
+          fromEntries
+            .filter((entry) => !toEntryIds.has(getProfileLaunchEntryId(entry)))
+            .map((entry) => entry.key),
+          { except: launchController }
+        )
         const { processNames: processNamesBeforeSwitch } = await readRunningProcessNames()
 
         // Path-verified, and it has to be, or this action and the dialog that
@@ -327,6 +345,11 @@ export function registerLaunchHandlers(): void {
             except: launchController
           })
         }
+
+        // Each killed host left its consent prompt on screen (#809), whether
+        // the leaving cancel above or the kill phase got to it.
+        const strandedConsentPrompts =
+          departedPromptCount + (killResult?.strandedConsentPrompts ?? 0) || undefined
 
         const { processNames: processNamesAfterStop } = await readRunningProcessNames()
         // Re-verified rather than reusing the pre-switch answer: the kill phase
@@ -363,7 +386,7 @@ export function registerLaunchHandlers(): void {
               skippedCount: 0,
               failedCount: killResult?.failedCount,
               killFailures: killResult?.failures,
-              strandedConsentPrompts: killResult?.strandedConsentPrompts
+              strandedConsentPrompts
             }
           }
 
@@ -374,7 +397,7 @@ export function registerLaunchHandlers(): void {
             skippedCount: 0,
             failedCount: killResult?.failedCount,
             killFailures: killResult?.failures,
-            strandedConsentPrompts: killResult?.strandedConsentPrompts
+            strandedConsentPrompts
           }
         }
 
@@ -395,10 +418,10 @@ export function registerLaunchHandlers(): void {
           ...launchResult,
           failedCount: (launchResult.failedCount || 0) + (killResult?.failedCount || 0),
           killFailures: killResult?.failures,
-          // The kill phase of a switch can cancel a pending elevated handoff,
-          // which strands its consent prompt. Without this the count dies here
-          // with killResult and the user is never told (#809).
-          strandedConsentPrompts: killResult?.strandedConsentPrompts
+          // A switch can cancel a pending elevated handoff, which strands its
+          // consent prompt. Without this the count dies here and the user is
+          // never told (#809).
+          strandedConsentPrompts
         }
       } finally {
         unregisterActiveLaunch(gameKey, launchController)

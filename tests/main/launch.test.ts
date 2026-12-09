@@ -120,6 +120,7 @@ vi.mock('../../src/main/processes', async () => {
     unsubscribeRunningApps: vi.fn(),
     registerActiveLaunch: state.registerActiveLaunch,
     unregisterActiveLaunch: state.unregisterActiveLaunch,
+    cancelDepartingHandoffs: state.cancelDepartingHandoffs,
     // These tests never simulate a concurrent in-flight launch, so the
     // handlers' eviction guard (#716 review finding) always passes. The
     // registry half of the gate reads the real (empty-at-handler-entry)

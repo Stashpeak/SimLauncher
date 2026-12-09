@@ -127,7 +127,8 @@ let heldElevatedCallback: ((error: NodeJS.ErrnoException | null) => void) | null
 const heldElevatedCallbacks: ((error: NodeJS.ErrnoException | null) => void)[] = []
 // #779: every elevated PowerShell host SimLauncher killed, in order. Proves a
 // Close Apps actually reached a handoff whose grace window had already expired.
-const elevatedHostKills: string[] = []
+const elevatedHostKills: number[] = []
+let elevatedHostKillFails = false
 const invalidateProcessNameCacheMock = vi.fn()
 // Paths the mocked PE-subsystem sniffer reports as console-subsystem exes —
 // those must spawn WITHOUT detached so they get a console (#486).
@@ -382,12 +383,20 @@ async function loadProcessModules() {
             // This mock used to call held() inline, which made the launch loop
             // observe the cancellation the instant it resumed and hid a real
             // ordering bug (#779 Codex P2) behind a passing test.
+            //
+            // Each kill records WHICH host it reached, by creation order, so a
+            // test can say which prompt died and which survived (#873). It
+            // returns true like a real ChildProcess.kill() that reached a live
+            // process; `elevatedHostKillFails` models one that had already gone.
+            const hostIndex = heldElevatedCallbacks.length - 1
             return {
               kill: () => {
-                elevatedHostKills.push(
-                  args[args.indexOf('-EncodedCommand') + 1] ? 'elevated-host' : 'unknown'
-                )
+                if (elevatedHostKillFails) {
+                  return false
+                }
+                elevatedHostKills.push(hostIndex)
                 setTimeout(() => held(makeAccessDeniedError()), 0)
+                return true
               }
             }
           }
@@ -853,6 +862,8 @@ async function loadProcessModules() {
     abortActiveLaunches: stateModule.abortActiveLaunches,
     processNameMismatchWarnings: stateModule.processNameMismatchWarnings,
     cancelPendingElevatedHandoffs: stateModule.cancelPendingElevatedHandoffs,
+    cancelDepartingHandoffs: stateModule.cancelDepartingHandoffs,
+    hasPendingElevatedHandoffForPath: stateModule.hasPendingElevatedHandoffForPath,
     suppressedProcessNameMismatchWarnings: stateModule.suppressedProcessNameMismatchWarnings,
     runningProcesses: stateModule.runningProcesses,
     adoptedCompanionOwners: stateModule.adoptedCompanionOwners,
@@ -943,6 +954,7 @@ beforeEach(async () => {
   heldElevatedCallback = null
   heldElevatedCallbacks.length = 0
   elevatedHostKills.length = 0
+  elevatedHostKillFails = false
   consoleExePaths.clear()
   appErrorLogFsMock.statSync.mockClear()
   appErrorLogFsMock.renameSync.mockClear()
@@ -1946,6 +1958,29 @@ test('summary: an unanswered consent prompt gets its own clause instead of count
   )
 })
 
+// #873: an entry left out because an earlier launch's prompt for the same slot
+// is still unanswered reads the same to the user, so it joins the same clause.
+// But this sequence handed nothing to that prompt, so it is not in
+// `launchedCount` and must not be subtracted from the apps that did start.
+test('summary: a slot still waiting on an earlier prompt joins the waiting clause (#873)', async () => {
+  const { buildLaunchSummaryMessage: build, buildNothingToLaunchMessage } =
+    await import('../../src/main/processes/launchSummary')
+  expect(build(2, 0, 0, { alreadyAwaitingCount: 1 })).toBe(
+    'Started 2 apps; 1 is waiting for administrator permission.'
+  )
+  expect(build(3, 0, 0, { awaitingElevationCount: 1, alreadyAwaitingCount: 1 })).toBe(
+    'Started 2 apps; 2 are waiting for administrator permission.'
+  )
+  expect(buildNothingToLaunchMessage(1, 0, undefined, 1)).toBe(
+    'No apps were started; 1 is waiting for administrator permission; 1 was already running.'
+  )
+  expect(buildNothingToLaunchMessage(1, 0, 'Assetto Corsa', 1)).toBe(
+    'No apps were started; 1 is waiting for administrator permission; Assetto Corsa was already running.'
+  )
+  // Nothing waiting: the existing wording, untouched.
+  expect(buildNothingToLaunchMessage(2, 0)).toBe('All profile applications are already running.')
+})
+
 // #952, the branch #897 left alone: a launch that STARTS the game counted it as
 // one of the apps. The 1.2.1 smoke run read "Started 3 apps; 1 is waiting for
 // administrator permission" for a game and two companions. The game is named as
@@ -2576,7 +2611,11 @@ test("a superseded run's late handoff cannot colour the next sequence (#675)", a
     storeData.launchDelayMs = 5000
 
     const { launchProfileApps, runningProcesses } = await loadProcessModulesWithStore({
-      appPaths: { admin: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/App2.exe' }
+      appPaths: {
+        admin: 'C:/Tools/Admin Tool.exe',
+        customapp2: 'C:/Tools/App2.exe',
+        customapp3: 'C:/Tools/Admin Tool.exe'
+      }
     })
     const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
 
@@ -2599,9 +2638,11 @@ test("a superseded run's late handoff cannot colour the next sequence (#675)", a
     runningProcesses.clear()
 
     // Run 2: the SAME exe, again unanswered, again resolved optimistically.
+    // Through another slot (#357): the same slot would now wait on run 1's
+    // prompt rather than raise a second one (#873).
     const secondPromise = launchProfileApps(sender, 'ac', [
-      'C:/Tools/Admin Tool.exe',
-      'C:/Tools/App2.exe'
+      { key: 'customapp3', path: 'C:/Tools/Admin Tool.exe' },
+      { key: 'customapp2', path: 'C:/Tools/App2.exe' }
     ])
     await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
 
@@ -7178,26 +7219,29 @@ async function startPendingElevationHandoff() {
   return { resultPromise, controller, concludeHandoff, elevationHostKill }
 }
 
-// The abort can land while the UAC handoff itself is pending — the consent
+// The abort can land while the UAC handoff itself is pending: the consent
 // prompt sits on screen until the user answers, so this window is wide. The
-// abort must kill the powershell host (best-effort stop + unblocks the launch
-// sequence immediately) and the resulting execFile error must be reported as
-// cancelled, not logged as a launch failure (#670 Codex P2).
-test('an abort during the pending UAC handoff kills the host and reports cancelled (#670)', async () => {
+// abort unblocks the sequence at once (#670 Codex P2), and that is ALL it does.
+// It used to kill the host as well, which handed every pending prompt of the
+// sequence to whichever abort came first, untracked profiles and retained slots
+// alike, and bypassed the rule each canceller applies (#873). Whether the host
+// dies is now the cancel's decision, so a No answered after the abort is the
+// user's real answer to a live prompt and is logged as one.
+test('an abort during the pending UAC handoff stops waiting without killing the host (#873)', async () => {
   const { resultPromise, controller, concludeHandoff, elevationHostKill } =
     await startPendingElevationHandoff()
 
   controller.abort()
-  expect(elevationHostKill).toHaveBeenCalledTimes(1)
-  // The killed host surfaces as an execFile error.
-  concludeHandoff(new Error('powershell host killed'))
-
-  await expect(resultPromise).resolves.toEqual({
-    status: 'cancelled',
+  expect(elevationHostKill).not.toHaveBeenCalled()
+  await expect(resultPromise).resolves.toMatchObject({
+    status: 'elevated',
+    confirmed: false,
     appPath: 'C:/Tools/SimHub.exe'
   })
+
+  concludeHandoff(new Error('the user declined'))
   const launchLogLines = appErrorLogFsMock.appendFileSync.mock.calls.map((call) => String(call[1]))
-  expect(launchLogLines.filter((line) => line.includes('administrator'))).toEqual([])
+  expect(launchLogLines.filter((line) => line.includes('as administrator'))).toHaveLength(1)
 })
 
 // If the user accepts the UAC prompt before the host kill takes effect, the
@@ -9228,6 +9272,261 @@ test('a slot whose exe changed after launch is still cancelled by its key (#842)
 
     expect(elevatedHostKills).toHaveLength(1)
     expect(result.strandedConsentPrompts).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// --- #873: who may kill a pending prompt ---
+//
+// The abort used to kill every pending host of the sequence it stopped, before
+// any canceller's own rule was applied. One controller per game made that the
+// whole sequence: untracked profiles, retained slots and the game's own prompt
+// alike, and only while the sequence was still running, which is why the 1.2.0
+// smoke run measured the same action cancelling too much on one run and too
+// little on the next. Every test below runs on the real registry and the real
+// AbortController and counts the hosts that actually died.
+
+/**
+ * A tracking-off profile whose elevated companion is behind an unanswered
+ * prompt while the launch is still running, then the tray's Close Apps.
+ * `waitMs` places the click before or after the grace window.
+ */
+async function trayCloseAppsDuringUntrackedLaunch(waitMs: number) {
+  markExistingPath('C:/Tools/Admin Tool.exe')
+  markExistingPath('C:/Games/Race.exe')
+  spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+  elevatedLaunchHangs = true
+  // Keeps the sequence running past the grace window, parked before the game.
+  storeData.launchDelayMs = 5000
+
+  const { launchProfileApps, killLaunchedApps, hasPendingElevatedHandoffForPath } =
+    await loadProcessModulesWithStore({
+      appPaths: { admin: 'C:/Tools/Admin Tool.exe' },
+      gamePaths: { ac: 'C:/Games/Race.exe' },
+      profiles: {
+        ac: {
+          activeProfileId: 'quiet',
+          profiles: [{ id: 'quiet', name: 'Quiet', trackingEnabled: false }]
+        }
+      }
+    })
+
+  const launchPromise = launchProfileApps(sender, 'ac', [
+    'C:/Tools/Admin Tool.exe',
+    'C:/Games/Race.exe'
+  ])
+  await vi.advanceTimersByTimeAsync(waitMs)
+
+  // The global (tray) form: it aborts every game's launch at once.
+  const killPromise = killLaunchedApps()
+  await vi.advanceTimersByTimeAsync(0)
+  const killResult = await killPromise
+  const launchResult = await launchPromise
+
+  return {
+    killResult,
+    launchResult,
+    stillPending: hasPendingElevatedHandoffForPath('C:/Tools/Admin Tool.exe')
+  }
+}
+
+test('the tray leaves an untracked prompt alone while its launch is still running (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    const { killResult, launchResult, stillPending } = await trayCloseAppsDuringUntrackedLaunch(10)
+
+    // The launch in progress is still stopped: the game never starts...
+    expect(launchResult.cancelled).toBe(true)
+    expect(spawnCalls.map((call) => call.appPath)).not.toContain('C:/Games/Race.exe')
+    // ...but the prompt the user opted out of us managing is still answerable.
+    expect(elevatedHostKills).toEqual([])
+    expect(stillPending).toBe(true)
+    expect(killResult.strandedConsentPrompts).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('the tray leaves an untracked prompt alone after its grace window too (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+    const { killResult, stillPending } = await trayCloseAppsDuringUntrackedLaunch(
+      ELEVATED_HANDOFF_MAX_WAIT_MS + 10
+    )
+
+    expect(elevatedHostKills).toEqual([])
+    expect(stillPending).toBe(true)
+    expect(killResult.strandedConsentPrompts).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// Leaving a profile while its launch is still running: the leaving slot's
+// prompt dies, the game's own prompt does not. A companion-only operation must
+// never cancel the game's launch, and the game is in no start list that could
+// recover it (#782). Close Apps afterwards is "stop the launch in progress", so
+// the game's prompt is its to kill.
+test('a departure mid-launch kills the leaving prompt and spares the game (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Games/Race.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    spawnErrors.set('C:/Games/Race.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, killLaunchedApps, cancelDepartingHandoffs } =
+      await loadProcessModulesWithStore({
+        appPaths: { customapp1: 'C:/Tools/Admin Tool.exe' },
+        gamePaths: { ac: 'C:/Games/Race.exe' }
+      })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+
+    const launchPromise = launchProfileApps(sender, 'ac', [
+      { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' },
+      { key: 'ac', path: 'C:/Games/Race.exe' }
+    ])
+    // Host 0, the companion, is past its grace window; host 1, the game, has
+    // just raised its own prompt and the sequence is parked on it.
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS + 10)
+    expect(heldElevatedCallbacks).toHaveLength(2)
+
+    expect(cancelDepartingHandoffs('ac', ['customapp1'])).toBe(1)
+    await vi.advanceTimersByTimeAsync(0)
+    const launchResult = await launchPromise
+
+    expect(elevatedHostKills).toEqual([0])
+    // The game is still behind its prompt, and the summary says it may start.
+    expect(launchResult.cancelled).toBe(true)
+    expect(launchResult.message).toContain('One app may have started')
+
+    const killPromise = killLaunchedApps('ac')
+    await vi.advanceTimersByTimeAsync(0)
+    const killResult = await killPromise
+
+    expect(elevatedHostKills).toEqual([0, 1])
+    expect(killResult.strandedConsentPrompts).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// A pending app is in no tasklist, so it read as not running and every
+// launch-shaped action started it again: a second consent prompt for the same
+// launch (smoke finding 12 of 1.2.0). Another slot on the same exe still
+// starts, because it carries its own args (#357), and once the first prompt is
+// gone the slot starts normally again.
+test('a launch does not start a second copy of a slot still behind its prompt (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, killLaunchedApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'C:/Tools/Admin Tool.exe', customapp2: 'C:/Tools/Admin Tool.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+    const slot1 = { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
+    const slot2 = { key: 'customapp2', path: 'C:/Tools/Admin Tool.exe' }
+    const launch = async (entries: (typeof slot1)[], options?: { profileId: string }) => {
+      const promise = launchProfileApps(sender, 'ac', entries, options)
+      await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+      const result = await promise
+      // Past the post-launch settle window, so the next launch is admitted.
+      await vi.advanceTimersByTimeAsync(11000)
+      // The harness lists every exe it was asked to spawn, a failed elevated
+      // spawn included. An app behind a prompt is in no real tasklist.
+      processNames.clear()
+      return result
+    }
+
+    await launch([slot1])
+    expect(heldElevatedCallbacks).toHaveLength(1)
+
+    // Launch again, and the same thing in the shape a profile switch uses.
+    const again = await launch([slot1])
+    await launch([slot1], { profileId: 'default' })
+
+    expect(heldElevatedCallbacks).toHaveLength(1)
+    expect(again).toMatchObject({ success: true, launchedCount: 0 })
+    expect(again.message).toBe('No apps were started; 1 is waiting for administrator permission.')
+
+    await launch([slot2])
+    expect(heldElevatedCallbacks).toHaveLength(2)
+
+    await killLaunchedApps('ac')
+    await vi.advanceTimersByTimeAsync(0)
+    await launch([slot1])
+    expect(heldElevatedCallbacks).toHaveLength(3)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The count is what a canceller killed itself, returned to it, not a shared
+// tally a later operation drains (#873). Two cancellers reaching for the same
+// host in the same tick: the first kills it and reports it, the second finds
+// nothing and reports nothing.
+test('overlapping cancellers each report only the hosts they killed (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, killLaunchedApps, cancelDepartingHandoffs } =
+      await loadProcessModulesWithStore({ appPaths: { customapp1: 'C:/Tools/Admin Tool.exe' } })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+
+    const launchPromise = launchProfileApps(sender, 'ac', [
+      { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
+    ])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    await launchPromise
+
+    const killPromise = killLaunchedApps('ac')
+    const departed = cancelDepartingHandoffs('ac', ['customapp1'])
+    await vi.advanceTimersByTimeAsync(0)
+    const killResult = await killPromise
+
+    expect(elevatedHostKills).toEqual([0])
+    expect(killResult.strandedConsentPrompts).toBe(1)
+    expect(departed).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// A host that already exited, its callback not yet run, is not killed, so its
+// prompt is not stranded and nothing may say it was.
+test('a kill that reaches a host already gone reports no stranded prompt (#873)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+
+    const { launchProfileApps, killLaunchedApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'C:/Tools/Admin Tool.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+
+    const launchPromise = launchProfileApps(sender, 'ac', [
+      { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
+    ])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    await launchPromise
+
+    elevatedHostKillFails = true
+    const killPromise = killLaunchedApps('ac')
+    await vi.advanceTimersByTimeAsync(0)
+    const killResult = await killPromise
+
+    expect(killResult.strandedConsentPrompts).toBeUndefined()
   } finally {
     vi.useRealTimers()
   }

@@ -15,7 +15,6 @@ import {
   abortActiveLaunches,
   adoptedCompanionOwners,
   cancelPendingElevatedHandoffs,
-  drainStrandedConsentPrompts,
   holdGamesDuringClose,
   processNameMismatchWarnings,
   runningProcesses,
@@ -714,10 +713,11 @@ function getProfileCompanionTargets(gameKey?: string) {
  * correctly and never shown. The renderer composes the wording, next to
  * `formatKillFailures` and `formatSkippedLaunchEntries`.
  *
- * Drained in each entry point's PROLOGUE, not here: `abortActiveLaunches` and
- * `cancelPendingElevatedHandoffs` both run synchronously before any await, so
- * taking the count there attributes it to the kill that caused it even when a
- * second kill overlaps this one's async work.
+ * Taken in each entry point's PROLOGUE, from what its own
+ * `cancelPendingElevatedHandoffs` call returned: that runs synchronously before
+ * any await and reports only the hosts it killed itself, so the count belongs
+ * to the kill that caused it even when a second kill overlaps this one's async
+ * work (#873).
  */
 function withStrandedConsentPrompts(result: KillResult, strandedPromptCount: number): KillResult {
   return strandedPromptCount > 0
@@ -796,10 +796,10 @@ export async function killLaunchedApps(gameKey?: string): Promise<KillResult> {
   // process list — otherwise the launch loop can spawn its next queued app
   // during or after this kill (#670).
   abortActiveLaunches(gameKey)
-  // A UAC handoff whose grace window expired outlives its sequence's controller
-  // (#675), so aborting is not enough: kill the still-live PowerShell host too,
-  // or approving the prompt afterwards starts an app the user just closed
-  // (Codex P1 on #779).
+  // The abort only stops the sequence. Pending UAC handoffs are killed here,
+  // whatever their age (#873), or approving a prompt afterwards starts an app
+  // the user just closed (Codex P1 on #779). The game's own pending launch is
+  // part of "the launch in progress" this action stops, so it is included.
   //
   // Tracked handoffs only. This is the "close everything I manage" action, and a
   // fire-and-forget profile (#591) has opted its apps out of being managed, so
@@ -817,8 +817,14 @@ export async function killLaunchedApps(gameKey?: string): Promise<KillResult> {
   // which only ever sees the untracked set, so turning tracking back ON never
   // restored it and Close Apps ignored the handoff forever. The current profile
   // is the answer to "does the user manage this?" by definition.
-  cancelPendingElevatedHandoffs(gameKey, (handoff) => isHandoffProfileTracked(handoff.gameKey))
-  const strandedPromptCount = drainStrandedConsentPrompts()
+  //
+  // This predicate is the WHOLE rule now. It used to be bypassed whenever the
+  // game's sequence was still registered, because the abort above killed every
+  // pending host of the sequence first, untracked ones included, and the tray
+  // aborts every game at once (#873).
+  const strandedPromptCount = cancelPendingElevatedHandoffs(gameKey, (handoff) =>
+    isHandoffProfileTracked(handoff.gameKey)
+  )
 
   // Before the first await (Codex P2 on #985): a companion can exit while the
   // initial scan below is pending, and its `exit` publish would then land with
@@ -1127,9 +1133,10 @@ export async function killProfileApps(
   // it is in the middle of performing. A real Close Apps click never passes
   // `except`, so it still cancels a switch's launch as before.
   abortActiveLaunches(gameKey, options)
-  // Same reason as killLaunchedApps: a timed-out handoff is not reachable
-  // through the abort signal once its sequence ended (#779 Codex P1). And the
-  // same consequence: each one killed leaves its consent prompt behind (#809).
+  // Same reason as killLaunchedApps: the abort only stops the sequence, so a
+  // pending handoff's host is killed here or not at all (#779 Codex P1, #873).
+  // And the same consequence: each one killed leaves its consent prompt behind
+  // (#809).
   //
   // Scoped to what this call is actually stopping, unlike killLaunchedApps which
   // really does mean the whole game. This one is a SUBSET operation: a profile
@@ -1154,11 +1161,10 @@ export async function killProfileApps(
       .filter((entry) => validPaths.has(normalizePathForComparison(entry.path)))
       .map((entry) => entry.key)
   )
-  cancelPendingElevatedHandoffs(
+  const strandedPromptCount = cancelPendingElevatedHandoffs(
     gameKey,
     (handoff) => handoff.appKey !== undefined && keysBeingKilled.has(handoff.appKey)
   )
-  const strandedPromptCount = drainStrandedConsentPrompts()
 
   const { processNames } = await readRunningProcessNames()
 

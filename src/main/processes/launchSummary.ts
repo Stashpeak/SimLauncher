@@ -30,6 +30,13 @@ export interface LaunchSummaryDetails {
    * into "Started N apps" (#897).
    */
   awaitingElevationCount?: number
+  /**
+   * Entries this sequence did not start because an EARLIER launch's prompt for
+   * the very same slot is still unanswered (#873). The same clause as
+   * `awaitingElevationCount`, since to the user it is the same state, but not
+   * in `launchedCount`: this sequence handed nothing to that prompt.
+   */
+  alreadyAwaitingCount?: number
 }
 
 /** The registry name for a game key, or the key itself for one it does not know. */
@@ -112,10 +119,9 @@ export function buildLaunchSummaryMessage(
   // abort this sequence's controller (the `except: launchController` path used
   // by switch-profile-apps). "Started 0 apps" is never emitted.
   const clauses = [describeStarted(startedCount, startedGame)]
-  if (awaiting > 0) {
-    clauses.push(
-      `${awaiting} ${awaiting === 1 ? 'is' : 'are'} waiting for administrator permission`
-    )
+  const waiting = awaiting + (details.alreadyAwaitingCount ?? 0)
+  if (waiting > 0) {
+    clauses.push(`${waiting} ${waiting === 1 ? 'is' : 'are'} waiting for administrator permission`)
   }
   const alreadyRunning = describeAlreadyRunning(
     skippedCount,
@@ -139,12 +145,23 @@ export function buildLaunchSummaryMessage(
  * Saying "All" while `missingCount > 0` contradicts the skip warning the
  * renderer concatenates onto this string (#739). With the game among the
  * running entries it is named instead (#897), which claims nothing about "all".
+ *
+ * An entry left out because its earlier prompt is still unanswered (#873) is
+ * not running, so neither sentence below is true of it; the summary wording
+ * names it as waiting instead.
  */
 export function buildNothingToLaunchMessage(
   skippedCount: number,
   missingCount: number,
-  skippedGameName?: string
+  skippedGameName?: string,
+  alreadyAwaitingCount = 0
 ): string {
+  if (alreadyAwaitingCount > 0) {
+    return buildLaunchSummaryMessage(0, skippedCount, missingCount, {
+      skippedGameName,
+      alreadyAwaitingCount
+    })
+  }
   if (skippedGameName) {
     const companions = Math.max(skippedCount - 1, 0)
     return companions === 0

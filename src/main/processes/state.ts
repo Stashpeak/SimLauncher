@@ -102,16 +102,23 @@ export function registerActiveLaunch(gameKey: string): AbortController {
 }
 
 /**
- * Elevated (UAC) handoffs whose grace window expired while the consent prompt
- * was still on screen (#675). The launch sequence has moved on and its
- * AbortController is unregistered, but the PowerShell host is deliberately
- * still alive so a late approval works — which means nothing else can reach it.
+ * Elevated (UAC) handoffs whose consent prompt is still unanswered, from the
+ * moment the PowerShell host exists until it exits (#675, #873).
  *
- * Without this registry a Close Apps click after the sequence ended finds no
- * controller and no running target, so approving the still-visible prompt would
- * start the app AFTER the user asked to close everything (Codex P1 on #779).
- * Lives here, next to activeLaunchControllers, for the same reason: kill.ts must
- * reach it without importing spawn.ts.
+ * This registry is the ONLY handle anything has on a pending host, and
+ * `cancelPendingElevatedHandoffs` the only thing that kills one. It used to be
+ * filled only when the grace window expired, which left the first ten seconds
+ * of every prompt reachable solely through the sequence's abort signal, and the
+ * abort killed every pending host of the sequence with no regard for slot,
+ * tracking or game. Whoever aborted first therefore decided the scope, which is
+ * why the same Close Apps or switch cancelled too much on one run and too
+ * little on the next (#873). An abort now only stops the sequence.
+ *
+ * Without a registry at all, a Close Apps after the sequence ended found no
+ * controller and no running target, so approving the still-visible prompt
+ * would start the app AFTER the user asked to close everything (Codex P1 on
+ * #779). Lives here, next to activeLaunchControllers, so kill.ts can reach it
+ * without importing spawn.ts.
  */
 export interface PendingElevatedHandoff {
   gameKey?: string
@@ -126,10 +133,20 @@ export interface PendingElevatedHandoff {
    * `appPaths`, so editing that slot's exe in Settings while a prompt is
    * unanswered makes the two disagree and a `key + path` match miss the handoff
    * entirely (Codex P2 on #842). The key does not move.
+   *
+   * The game's own handoff carries the game key here, which no utility slot
+   * can, so a profile departure matching on leaving slot keys can never reach
+   * it (#782).
    */
   appKey?: string
+  /** The path as launched. Only the duplicate-launch check reads it. */
   appPath: string
-  cancel: () => void
+  /**
+   * Kill the host. Returns whether it was actually killed, which is what
+   * strands a consent prompt (#809): false when the host had already exited
+   * and its callback simply has not run yet.
+   */
+  cancel: () => boolean
 }
 
 // `registeredAt` is wall-clock and read only by the debug snapshot (#867), as
@@ -167,9 +184,40 @@ export function hasPendingElevatedHandoffForPath(appPath: string): boolean {
 }
 
 /**
+ * Whether this exact launch, the same game, slot and path, is still behind an
+ * unanswered prompt. Starting it again raises a second consent prompt for an
+ * app the first one is about to start (#873).
+ *
+ * All three, deliberately. Another slot on the same exe carries its own args
+ * (#357), and a slot whose exe was edited since its prompt appeared is a
+ * different launch, so either still starts. And the same game only: whether
+ * this game's app starts must not hang on a prompt that another game's Close
+ * Apps or profile switch may cancel at any moment.
+ */
+export function isLaunchAwaitingElevation(
+  gameKey: string,
+  appKey: string,
+  appPath: string
+): boolean {
+  const wanted = normalizePathForComparison(appPath)
+  return Array.from(pendingElevatedHandoffs.values()).some(
+    ({ entry }) =>
+      entry.gameKey === gameKey &&
+      entry.appKey === appKey &&
+      normalizePathForComparison(entry.appPath) === wanted
+  )
+}
+
+/**
  * Cancel every still-pending elevated handoff for `gameKey`, or all of them when
  * `gameKey` is undefined (the global "close everything" kill). Each entry
  * removes itself as its callback settles, so this is safe to call on every kill.
+ *
+ * Returns how many hosts THIS call killed, which is how many consent prompts it
+ * left on screen doing nothing (#809). Returned rather than accumulated in a
+ * module-level counter for a later drain: the caller that chose the hosts is
+ * the one that has to explain the prompts, and a shared count could only ever
+ * be attributed to whoever drained it next.
  *
  * `matches` narrows it further. Without it the scope is the whole game, which is
  * right for "close everything I started here" but wrong for anything that stops
@@ -194,7 +242,8 @@ export function hasPendingElevatedHandoffForPath(appPath: string): boolean {
 export function cancelPendingElevatedHandoffs(
   gameKey?: string,
   matches?: (entry: PendingElevatedHandoff) => boolean
-): void {
+): number {
+  let killed = 0
   pendingElevatedHandoffs.forEach(({ entry }, handoffId) => {
     if (gameKey !== undefined && entry.gameKey !== gameKey) {
       return
@@ -210,46 +259,14 @@ export function cancelPendingElevatedHandoffs(
     // untracked reconcile went synchronous on #834. Deleted before the call, so
     // a throwing entry cannot be retried forever either.
     try {
-      entry.cancel()
+      if (entry.cancel()) {
+        killed += 1
+      }
     } catch (err) {
       console.error('Failed to cancel a pending elevated handoff:', err)
     }
   })
-}
-
-/**
- * Consent prompts left on screen by a host SimLauncher killed (#809).
- *
- * Counted here, at the one fact that matters, rather than at either caller.
- * There are two ways a pending host gets killed and they do not overlap
- * cleanly: the abort signal reaches it at any point in the sequence, while the
- * registry above only holds it AFTER its grace window expired. Counting at the
- * callers therefore both missed cancellations (before the grace window, the
- * registry is empty and the abort path was silent) and double-counted them
- * (after it, both mechanisms fire for the same handoff, so the user was told
- * twice, once by the kill result and once by the launch summary).
- */
-let strandedConsentPrompts = 0
-
-/** Called wherever a host is killed while its consent prompt is still pending. */
-export function noteStrandedConsentPrompt(): void {
-  strandedConsentPrompts += 1
-}
-
-/**
- * Take the pending count and reset it, so exactly one result reports it.
- *
- * Drained by the kill entry points because every stranded prompt originates
- * from one: the abort signal is only ever raised by `abortActiveLaunches`, and
- * the registry is only ever drained by `cancelPendingElevatedHandoffs`, both of
- * which are called from kill.ts and both synchronously, in the prologue before
- * any await. The count travels to the renderer as a number; the sentence is
- * composed there, next to formatKillFailures.
- */
-export function drainStrandedConsentPrompts(): number {
-  const count = strandedConsentPrompts
-  strandedConsentPrompts = 0
-  return count
+  return killed
 }
 
 /**
@@ -349,6 +366,12 @@ export function hasOtherActiveLaunchControllers(except?: AbortController): boole
  * any kill work, so a launch loop already mid-sequence cannot spawn the next
  * queued app during or after the kill (#670).
  *
+ * It stops the SEQUENCE and nothing else. A handoff the sequence is parked on
+ * stops being waited for, but its PowerShell host is left alone: which hosts
+ * die is decided only by `cancelPendingElevatedHandoffs`, with the caller's own
+ * rule. When the abort killed hosts too, one controller per game meant every
+ * prompt of the sequence died, untracked, retained slot and game alike (#873).
+ *
  * `options.except` skips one specific controller regardless of which gameKey
  * it is registered under. This is for a caller that registered its OWN
  * controller before doing kill work as part of a launch sequence it is
@@ -370,6 +393,39 @@ export function abortActiveLaunches(gameKey?: string, options?: KillProfileAppsO
       controller.abort()
     }
   })
+}
+
+/**
+ * Leaving a profile: stop the game's launch and kill the hosts of the slots
+ * the incoming profile does not enable (#782, #873). Returns how many hosts it
+ * killed, for the caller to report as stranded prompts (#809).
+ *
+ * Shared by every departure (the switch, `save-profile`, `save-profiles`), so
+ * they cannot drift apart again: #841 was `save-profiles` simply not doing
+ * what `save-profile` did.
+ *
+ * Regardless of tracking. Fire-and-forget protects a RUNNING app from being
+ * closed; it does not keep a departed profile's prompt alive (Codex P2 on
+ * #842). And never the game's own handoff: it is keyed by the game key, which
+ * no leaving utility slot can carry.
+ *
+ * `options.except` is for the switch: its own controller is registered under
+ * this game, and aborting it would cancel the switch itself.
+ */
+export function cancelDepartingHandoffs(
+  gameKey: string,
+  leavingSlotKeys: readonly string[],
+  options?: KillProfileAppsOptions
+): number {
+  if (leavingSlotKeys.length === 0) {
+    return 0
+  }
+  abortActiveLaunches(gameKey, options)
+  const leaving = new Set(leavingSlotKeys)
+  return cancelPendingElevatedHandoffs(
+    gameKey,
+    (handoff) => handoff.appKey !== undefined && leaving.has(handoff.appKey)
+  )
 }
 
 /**
@@ -526,7 +582,6 @@ export function describeProcessState(now = Date.now()) {
     })),
     launchGenerations: Object.fromEntries(launchGenerations),
     pendingElevatedHandoffs: handoffs,
-    strandedConsentPrompts,
     gamesHeldDuringClose: Object.fromEntries(closingGameKeys),
     // performance.now() values, so only meaningful against each other and
     // against the auto-close section, which reports on the same clock.

@@ -82,7 +82,10 @@ async function loadLaunchHandlers() {
     // reads the same registry the tests pre-register controllers into (#716
     // inverse window).
     hasOtherActiveLaunchControllers: (except?: AbortController) =>
-      stateModule.hasOtherActiveLaunchControllers(except)
+      stateModule.hasOtherActiveLaunchControllers(except),
+    // Real, so a test can register a pending handoff and see whether the switch
+    // killed it (#873).
+    cancelDepartingHandoffs: stateModule.cancelDepartingHandoffs
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -676,6 +679,54 @@ test('switch-profile-apps unregisters its controller when nothing new needs to s
   expect(registerActiveLaunch).toHaveBeenCalledWith('iracing')
   const controller = registerActiveLaunch.mock.results[0]!.value as AbortController
   expect(unregisterActiveLaunch).toHaveBeenCalledWith('iracing', controller)
+})
+
+// #873: the leaving slots' pending prompts die BEFORE anything of the incoming
+// profile starts. Left to the renderer's save-profile, which only runs once this
+// handler returns, they outlived an incoming launch that can wait ten seconds
+// on each elevated app, and a Yes in that window started an app of the profile
+// being left. A pending app is in no tasklist, so the kill phase never sees it:
+// nothing here is running. The retained slot's prompt and the game's own
+// survive, the switch's own controller is not aborted, and the count rides on
+// the switch's reply.
+test('switch-profile-apps kills the leaving prompts before the incoming launch (#873)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  const leaving = { key: 'customapp1', path: 'C:/Tools/UtilA.exe' }
+  const retained = { key: 'customapp2', path: 'C:/Tools/UtilB.exe' }
+  const incoming = { key: 'customapp3', path: 'C:/Tools/UtilC.exe' }
+  buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
+    profileId === 'p-from' ? [GAME_ENTRY, leaving, retained] : [GAME_ENTRY, retained, incoming]
+  )
+  const killed: string[] = []
+  ;[GAME_ENTRY, leaving, retained].forEach((entry, index) => {
+    state.registerPendingElevatedHandoff(9001 + index, {
+      gameKey: 'iracing',
+      appKey: entry.key,
+      appPath: entry.path,
+      cancel: () => {
+        killed.push(entry.key)
+        return true
+      }
+    })
+  })
+  let killedBeforeLaunch: string[] = []
+  launchProfileApps.mockImplementationOnce(async () => {
+    killedBeforeLaunch = [...killed]
+    return { success: true, launchedCount: 1, skippedCount: 0 }
+  })
+
+  const result = (await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')) as {
+    success: boolean
+    strandedConsentPrompts?: number
+  }
+
+  expect(killedBeforeLaunch).toEqual(['customapp1'])
+  expect(killed).toEqual(['customapp1'])
+  expect(killProfileApps).not.toHaveBeenCalled()
+  const controller = registerActiveLaunch.mock.results[0]!.value as AbortController
+  expect(controller.signal.aborted).toBe(false)
+  expect(result).toMatchObject({ success: true, strandedConsentPrompts: 1 })
 })
 
 // #674 wiring. Every "is this running?" question in this file used to be

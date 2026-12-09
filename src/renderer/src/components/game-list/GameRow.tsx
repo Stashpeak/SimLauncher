@@ -375,10 +375,10 @@ export function GameRow({
           // this is the id of the lock this switch holds.
           ownLaunchRunId = launchLock.read().runId
           const result = await switching
-          // The kill phase runs before the switch can cancel or fail, so a
-          // stranded consent prompt has to be reported on every one of the
-          // three exits below — main already drained the count to build this
-          // result, so whichever branch drops it drops it for good (#809).
+          // Main kills the leaving prompts before the switch can cancel or
+          // fail, so a stranded consent prompt has to be reported on every one
+          // of the three exits below. The count exists only in this result, so
+          // whichever branch drops it drops it for good (#809, #873).
           const strandedNote = formatStrandedConsentPrompts(result.strandedConsentPrompts)
           // Close Apps mid-switch cancels the new profile's launch sequence
           // (#670) — the user asked to stop, so this is neither a success nor
