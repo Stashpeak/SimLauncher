@@ -3,6 +3,7 @@ export const getMissingGamePaths = () => window.electronAPI.getMissingGamePaths(
 export const saveSettings = window.electronAPI.saveSettings
 export const getProfiles = () => window.electronAPI.getProfiles()
 export const saveProfile = window.electronAPI.saveProfile
+export const setActiveProfile = window.electronAPI.setActiveProfile
 export const saveProfiles = window.electronAPI.saveProfiles
 export const getMigrationFlags = () => window.electronAPI.getMigrationFlags()
 export const setMigrationFlags = window.electronAPI.setMigrationFlags

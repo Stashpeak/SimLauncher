@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { normalizeGameProfileSet, type GameProfileSet, type Profiles } from '../lib/config'
-import { getProfiles, saveProfile } from '../lib/store'
+import { getProfiles, saveProfile, setActiveProfile as commitActiveProfile } from '../lib/store'
 import { getProfileState, type ProfileState } from '../lib/profileControls'
 
 const FOCUS_DEBOUNCE_MS = 300
 const PROFILE_FOCUS_EVENT = 'simlauncher:profile-focus-reload'
+
+/** Main's answer to a profile write: a refusal carries the sentence to show (#843). */
+export type SaveProfileReply = Awaited<ReturnType<typeof saveProfile>>
+export type SetActiveProfileReply = Awaited<ReturnType<typeof commitActiveProfile>>
 
 // Module-level singleton: the OS 'focus' listener is registered once for the
 // entire renderer lifetime and debounced, so each focus regain produces exactly
@@ -35,7 +39,8 @@ export interface UseGameProfileResult {
   profileState: ProfileState
   loadProfileSet: () => Promise<GameProfileSet>
   getProfileRuntimeConfig: () => Promise<GameProfileSet>
-  saveProfileSet: (nextProfileSet: GameProfileSet) => Promise<void>
+  saveProfileSet: (nextProfileSet: GameProfileSet) => Promise<SaveProfileReply>
+  setActiveProfile: (profileId: string) => Promise<SetActiveProfileReply>
 }
 
 export function useGameProfile(
@@ -103,16 +108,46 @@ export function useGameProfile(
     [readProfileSet]
   )
 
-  // Returns nothing on purpose. A switch that strands a consent prompt reports
-  // it by a push from main straight to the toast layer, so no caller of this
-  // has to know that cancelling a UAC handoff is even possible (#782).
+  // Returns main's reply, because main can refuse the write: a switch away from
+  // a profile while this game's launch runs would stop the whole launch (#843).
+  // A refused write changed nothing on disk, so nothing changes here either,
+  // and the caller says so. A consent prompt a write strands is still reported
+  // by a push from main straight to the toast layer, so no caller has to know
+  // that cancelling a UAC handoff is even possible (#782).
   const saveProfileSet = useCallback(
-    async (nextProfileSet: GameProfileSet): Promise<void> => {
-      await saveProfile(gameKey, nextProfileSet)
-      applyProfileSet(nextProfileSet)
+    async (nextProfileSet: GameProfileSet): Promise<SaveProfileReply> => {
+      const reply = await saveProfile(gameKey, nextProfileSet)
+      if (reply?.success !== false) {
+        applyProfileSet(nextProfileSet)
+      }
+      return reply
     },
     [applyProfileSet, gameKey]
   )
 
-  return { profileSet, profileState, loadProfileSet, getProfileRuntimeConfig, saveProfileSet }
+  // Changes the stored active profile and nothing else (#843, #1130). A switch
+  // that saved a whole set instead wrote back the copy it read before
+  // `switchProfileApps`, seconds earlier, undoing whatever was saved in between.
+  // Every reply carries the set as stored, written or not, and this row shows
+  // that: on success the new profile with any rename that landed meanwhile, on
+  // a refusal the profile that is still active.
+  const setActiveProfile = useCallback(
+    async (profileId: string): Promise<SetActiveProfileReply> => {
+      const reply = await commitActiveProfile(gameKey, profileId)
+      if (reply.profileSet !== undefined) {
+        applyProfileSet(normalizeGameProfileSet(reply.profileSet as Profiles[string] | undefined))
+      }
+      return reply
+    },
+    [applyProfileSet, gameKey]
+  )
+
+  return {
+    profileSet,
+    profileState,
+    loadProfileSet,
+    getProfileRuntimeConfig,
+    saveProfileSet,
+    setActiveProfile
+  }
 }

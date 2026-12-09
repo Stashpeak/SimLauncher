@@ -69,6 +69,13 @@ const saveProfileSetMock = vi.fn(async (next: typeof currentSet) => {
   currentSet = next
   rerenderRow?.()
 })
+// The switch commits only the id, and the real hook then renders the set main
+// replies with (#843).
+const setActiveProfileMock = vi.fn(async (activeProfileId: string) => {
+  currentSet = { ...currentSet, activeProfileId }
+  rerenderRow?.()
+  return { success: true, profileSet: currentSet }
+})
 
 vi.mock('../../src/renderer/src/lib/store', () => ({
   getSettings: vi.fn(async () => SETTINGS),
@@ -100,7 +107,8 @@ vi.mock('../../src/renderer/src/hooks/useGameProfile', () => ({
     profileState: { killControlsEnabled: true, relaunchControlsEnabled: true },
     loadProfileSet: vi.fn(async () => currentSet),
     getProfileRuntimeConfig: vi.fn(async () => currentSet),
-    saveProfileSet: saveProfileSetMock
+    saveProfileSet: saveProfileSetMock,
+    setActiveProfile: setActiveProfileMock
   })
 }))
 
@@ -237,9 +245,7 @@ describe('the profile editor in GameRow starts clean after a profile switch (#88
 
     // The switch really happened and the editor really reloaded the other
     // profile; without both, "not dirty" would prove nothing.
-    expect(saveProfileSetMock).toHaveBeenCalledWith(
-      expect.objectContaining({ activeProfileId: 'p2' })
-    )
+    expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
     expect(launchWithProfileToggle().getAttribute('aria-checked')).toBe('false')
     expect(dirty.isProfileEditorDirty).toBe(false)
   })
