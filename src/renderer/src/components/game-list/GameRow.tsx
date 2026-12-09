@@ -342,7 +342,11 @@ export function GameRow({
     const currentProfile = getActiveGameProfile(latestProfileSet)
     const nextProfile = latestProfileSet.profiles.find((profile) => profile.id === nextProfileId)
 
+    // Deleted after the menu was drawn. Nothing has moved yet, so this only
+    // says so, in the words the commit uses for the same case.
     if (!nextProfile) {
+      const shownName = profileSet.profiles.find((profile) => profile.id === nextProfileId)?.name
+      notify(`${shownName ?? 'That profile'} no longer exists.`, 'warn')
       return
     }
 
@@ -515,10 +519,15 @@ export function GameRow({
       // so it's no longer a discard-on-close candidate (#453).
       pendingNewProfileRef.current = null
       closeProfileMenu(true)
+      // The destination as committed, not as read before the switch: a rename
+      // or new game arguments saved while it ran are what the toast describes.
+      const destination =
+        committed.storedSet?.profiles.find((profile) => profile.id === nextProfile.id) ??
+        nextProfile
       // Folded into this one toast, never a second: both would write the same
       // live region in one turn and a screen reader would read only the last.
-      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, nextProfile, game)
-      const switchMessage = switchWarning || `Switched to ${nextProfile.name}`
+      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, destination, game)
+      const switchMessage = switchWarning || `Switched to ${destination.name}`
       notify(
         gameArgsNote ? `${switchMessage.replace(/\.?$/, '.')} ${gameArgsNote}` : switchMessage,
         switchWarning ? 'warn' : 'success',

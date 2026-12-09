@@ -8,7 +8,14 @@ const PROFILE_FOCUS_EVENT = 'simlauncher:profile-focus-reload'
 
 /** Main's answer to a profile write: a refusal carries the sentence to show (#843). */
 export type SaveProfileReply = Awaited<ReturnType<typeof saveProfile>>
-export type SetActiveProfileReply = Awaited<ReturnType<typeof commitActiveProfile>>
+/**
+ * Main's answer to `set-active-profile`, plus the set it replied with, normalized.
+ * `storedSet` is what is on disk after the call, so a caller describes the
+ * profile it switched to as it is now, not as it read it before the switch.
+ */
+export type SetActiveProfileReply = Awaited<ReturnType<typeof commitActiveProfile>> & {
+  storedSet?: GameProfileSet
+}
 
 // Module-level singleton: the OS 'focus' listener is registered once for the
 // entire renderer lifetime and debounced, so each focus regain produces exactly
@@ -134,10 +141,12 @@ export function useGameProfile(
   const setActiveProfile = useCallback(
     async (profileId: string): Promise<SetActiveProfileReply> => {
       const reply = await commitActiveProfile(gameKey, profileId)
-      if (reply.profileSet !== undefined) {
-        applyProfileSet(normalizeGameProfileSet(reply.profileSet as Profiles[string] | undefined))
+      if (reply.profileSet === undefined) {
+        return reply
       }
-      return reply
+      const storedSet = normalizeGameProfileSet(reply.profileSet as Profiles[string] | undefined)
+      applyProfileSet(storedSet)
+      return { ...reply, storedSet }
     },
     [applyProfileSet, gameKey]
   )

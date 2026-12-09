@@ -326,6 +326,37 @@ describe('#1130: a running-row switch keeps what was saved while it ran', () => 
     expect(stored().activeProfileId).toBe('race')
   })
 
+  // The toast describes the profile the row now shows, so it reads the
+  // destination from the committed set, not from the copy read before the
+  // switch (CodeRabbit on #1132).
+  test('the "Switched to" toast names the destination as committed', async () => {
+    await startConfirmedSwitchToRace()
+    const renamed = stored()
+    renamed.profiles[1].name = 'Race wet'
+    h.fake.profiles.ac = renamed
+
+    await finishSwitch()
+
+    expect(checkedName()).toBe('Race wet')
+    expect(toasts()).toEqual([{ message: 'Switched to Race wet', type: 'success' }])
+  })
+
+  test('game arguments the destination gained during the switch get the next-launch note', async () => {
+    await startConfirmedSwitchToRace()
+    const withArgs = stored()
+    Object.assign(withArgs.profiles[1], { gameArgs: '+XR' })
+    h.fake.profiles.ac = withArgs
+
+    await finishSwitch()
+
+    expect(toasts()).toEqual([
+      {
+        message: 'Switched to Race. Its game arguments apply the next time Assetto Corsa launches.',
+        type: 'success'
+      }
+    ])
+  })
+
   test('a switch whose target was deleted during it leaves the store alone and says so', async () => {
     await startConfirmedSwitchToRace()
     const withoutRace = stored()
@@ -433,6 +464,36 @@ describe('#843: a write main refuses is not reported as done', () => {
     expect(toasts()).toEqual([{ message: `Default was not deleted. ${h.REFUSAL}`, type: 'warn' }])
   })
 
+  // A "+" profile is a copy of the active one, so main has no reason to refuse
+  // it, unless a switch landed between the read the copy came from and the
+  // write (the review bot on #1132). Then nothing was created or discarded.
+  test('a refused "+" create warns and creates nothing', async () => {
+    await click(gear())
+    h.fake.refuse = true
+    await click(container.querySelector('button[aria-label="New profile"]'))
+
+    expect(toasts()).toEqual([{ message: h.REFUSAL, type: 'warn' }])
+    expect(summary()).toEqual({
+      active: 'default',
+      profiles: ['default:Default', 'race:Race', 'wet:Wet']
+    })
+    expect(menuNames()).toEqual(['Default', 'Race', 'Wet'])
+  })
+
+  test('a refused discard of a pending "+" profile keeps it and says so', async () => {
+    await click(gear())
+    await click(container.querySelector('button[aria-label="New profile"]'))
+    const created = stored()
+    expect(created.profiles.map((p) => p.name)).toContain('New Profile')
+    h.notify.mockClear()
+
+    h.fake.refuse = true
+    await click(closeGear())
+
+    expect(toasts()).toEqual([{ message: `New Profile was kept. ${h.REFUSAL}`, type: 'warn' }])
+    expect(stored()).toEqual(created)
+  })
+
   test('a refused switch warns, shows no "Switched to" and keeps the pending "+" profile pending', async () => {
     await click(gear())
     await click(container.querySelector('button[aria-label="New profile"]'))
@@ -453,5 +514,22 @@ describe('#843: a write main refuses is not reported as done', () => {
       active: 'default',
       profiles: ['default:Default', 'race:Race', 'wet:Wet']
     })
+  })
+})
+
+// The menu is drawn from the set as it was read last; the switch reads the
+// store again before doing anything (CodeRabbit on #1132).
+describe('a switch to a profile deleted after the menu was drawn', () => {
+  beforeEach(() => render(false))
+
+  test('changes nothing and says so', async () => {
+    const withoutWet = stored()
+    withoutWet.profiles = withoutWet.profiles.filter((p) => p.id !== 'wet')
+    h.fake.profiles.ac = withoutWet
+
+    await click(menuItem('Wet'))
+
+    expect(toasts()).toEqual([{ message: 'Wet no longer exists.', type: 'warn' }])
+    expect(summary()).toEqual({ active: 'default', profiles: ['default:Default', 'race:Race'] })
   })
 })
