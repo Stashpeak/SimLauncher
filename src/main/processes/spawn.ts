@@ -29,6 +29,7 @@ import {
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
 import {
   adoptedCompanionOwners,
+  confirmClaimedStart,
   consumeProcessNameMismatchWarningSuppression,
   hasOtherActiveLaunchControllers,
   hasPendingElevatedHandoffForPath,
@@ -110,8 +111,9 @@ function nextElevatedHandoffId(): number {
  * Drop this profile's claim on an app that turned out never to have started.
  *
  * Only an UNOBSERVED claim, and only this profile's: one the poll has already
- * confirmed is a fact about a live process, not a prediction that turned out
- * wrong, and another profile's is not ours to withdraw.
+ * confirmed, or whose elevated start Windows reported as done, is a fact about
+ * a live process, not a prediction that turned out wrong, and another
+ * profile's is not ours to withdraw.
  *
  * A pending claim never expires by design (`adoptedCompanionOwners`), so every
  * way a launch can end without starting something has to say so, or the claim
@@ -131,7 +133,7 @@ function withdrawUnobservedClaim(appPath: string, gameKey: string | undefined): 
   }
   const claimKey = normalizePathForComparison(appPath)
   const claim = adoptedCompanionOwners.get(claimKey)
-  if (claim?.gameKey === gameKey && !claim.seenRunning) {
+  if (claim?.gameKey === gameKey && !claim.seenRunning && !claim.startConfirmed) {
     adoptedCompanionOwners.delete(claimKey)
   }
 }
@@ -1105,6 +1107,7 @@ function launchElevated(
         if (stoppedWaiting) {
           recordLateElevatedOutcome(handoffRunId, handoffId, { appPath, outcome: 'elevated' })
         }
+        confirmClaimedStart(appPath, gameKey)
         resolve({
           status: 'elevated',
           appPath,

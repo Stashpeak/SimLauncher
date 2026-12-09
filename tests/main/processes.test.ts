@@ -4273,6 +4273,66 @@ test('a denied prompt a later launch was waiting on takes the claim with it (#87
   }
 })
 
+// Two slots on one exe raise two prompts (#357), and the user answers them as
+// they come: Yes to one, No to the other. The No must not withdraw the claim
+// on the app the Yes just started, even before the poll has seen it. Reached
+// through a relaunch that left both slots to their prompts (#873), where the
+// run-id gate used to hold the claim by accident; without the relaunch the
+// same order deleted it before #873 as well.
+test.each([
+  ['after a relaunch left both slots to their prompts', true],
+  ['in the launch that raised them', false]
+])(
+  'a Yes to one sibling prompt keeps the claim through a No to the other, %s (#873)',
+  async (_label, relaunch) => {
+    vi.useFakeTimers()
+    try {
+      markExistingPath('C:/Tools/Admin Tool.exe')
+      spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+      elevatedLaunchHangs = true
+      storeData.launchDelayMs = 0
+
+      const { launchProfileApps, adoptedCompanionOwners } = await loadProcessModulesWithStore({
+        profiles: {
+          ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+        },
+        appPaths: {
+          customapp1: 'C:/Tools/Admin Tool.exe',
+          customapp2: 'C:/Tools/Admin Tool.exe'
+        }
+      })
+      const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+      const slots = [
+        { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' },
+        { key: 'customapp2', path: 'C:/Tools/Admin Tool.exe' }
+      ]
+
+      const firstPromise = launchProfileApps(sender, 'ac', slots)
+      await vi.advanceTimersByTimeAsync(2 * ELEVATED_HANDOFF_MAX_WAIT_MS + 100)
+      await firstPromise
+      expect(heldElevatedCallbacks).toHaveLength(2)
+
+      if (relaunch) {
+        await vi.advanceTimersByTimeAsync(11000)
+        processNames.clear()
+        await expect(launchProfileApps(sender, 'ac', slots)).resolves.toMatchObject({
+          launchedCount: 0
+        })
+        expect(heldElevatedCallbacks).toHaveLength(2)
+      }
+
+      heldElevatedCallbacks[0](null)
+      await vi.advanceTimersByTimeAsync(0)
+      heldElevatedCallbacks[1](makeAccessDeniedError())
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(adoptedCompanionOwners.has('c:\\tools\\admin tool.exe')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
 // A DELIBERATE overlap, and the one place this mechanism does not narrow.
 // CodeRabbit on #853 asked for the opposite: refuse the second claim, because
 // the first profile still holds the handle and two rows offering a close means

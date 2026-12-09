@@ -41,11 +41,30 @@ export const unclosedProcesses = new Map<string, UnclosedProcessEntry>()
  * every claim within a tick or two of being made, which is why the mechanism
  * measured as completely inert on a real machine. So a claim is pending until
  * the poll has seen its app once, and only then does its exit end it.
+ *
+ * `startConfirmed` is the one other fact that settles a pending claim: Windows
+ * reported the elevated start as done, so the app exists whether or not the
+ * poll has looked yet (see `confirmClaimedStart`).
  */
 export const adoptedCompanionOwners = new Map<
   string,
-  { path: string; gameKey: string; seenRunning: boolean }
+  { path: string; gameKey: string; seenRunning: boolean; startConfirmed?: boolean }
 >()
+
+/**
+ * An elevated host for `appPath` reported its start as done (#873). A pending
+ * claim then no longer rests on a prediction, so nothing settling later for the
+ * same path may withdraw it as one that turned out wrong. Two slots on one exe
+ * raise two prompts (#357), and a Yes to one followed by a No to the other used
+ * to delete the claim on the app the Yes had just started, whenever the No
+ * landed before the poll's next tick.
+ */
+export function confirmClaimedStart(appPath: string, gameKey: string | undefined): void {
+  const claim = adoptedCompanionOwners.get(normalizePathForComparison(appPath))
+  if (claim && claim.gameKey === gameKey) {
+    claim.startConfirmed = true
+  }
+}
 export const processNameMismatchWarnings = new Map<string, ProcessNameMismatchWarningEntry>()
 export const suppressedProcessNameMismatchWarnings = new Set<string>()
 
