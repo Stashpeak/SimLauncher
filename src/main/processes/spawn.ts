@@ -745,8 +745,8 @@ export async function launchProfileApps(
     // persisted active one, i.e. a switch whose new `activeProfileId` the
     // renderer has not saved yet. Reconciling there would prune the incoming
     // profile's records on the authority of the outgoing one, and the switch's
-    // own `save-profile` publish covers it with a store that agrees with itself
-    // by then. Gating on `options.controller` instead is NOT equivalent and the
+    // own commit (`set-active-profile`, #843) publishes with a store that
+    // agrees with itself by then. Gating on `options.controller` instead is NOT equivalent and the
     // switch regression test says so: it passes a profileId without one.
     if (!options?.profileId) {
       publishRunningApps('config').catch((err) => {

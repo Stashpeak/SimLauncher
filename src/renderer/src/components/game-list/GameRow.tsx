@@ -121,8 +121,14 @@ export function GameRow({
     handleProfileMenuKeyDown,
     newProfileInputRef
   } = useProfileMenu()
-  const { profileSet, profileState, loadProfileSet, getProfileRuntimeConfig, saveProfileSet } =
-    useGameProfile(game.key, isActive)
+  const {
+    profileSet,
+    profileState,
+    loadProfileSet,
+    getProfileRuntimeConfig,
+    saveProfileSet,
+    setActiveProfile
+  } = useGameProfile(game.key, isActive)
 
   // Tracks a profile created by the editor "+" that has not yet been kept on
   // purpose (saved / launched / switched-away-from). If the editor is closed
@@ -147,6 +153,18 @@ export function GameRow({
   // a re-render (Codex on #864).
   const isLaunchBlocked = launchState.phase !== 'idle'
 
+  // What a profile change is told while the launch lock is held: this game
+  // launching, another game, or main's settle window with the seconds left
+  // (#875). The row's switch asks it at its entry, and the editor asks it before
+  // a delete, because deleting the active profile makes another one active and
+  // is a switch too (#843). One helper, so the two cannot drift apart. Read from
+  // the lock as it is now rather than from the rendered prop, so it is right
+  // whenever it is asked.
+  const getLaunchRefusal = useCallback(
+    () => describeLaunchRefusal(toRowLaunchState(launchLock.read(), game.key), game.name),
+    [launchLock, game.key, game.name]
+  )
+
   // Removes a still-pending "+" profile and restores the previously-active one.
   // Clears the ref up front so the two callers (the close effect and the
   // post-save guard) can't double-run, and reads the store fresh so it reflects
@@ -168,8 +186,15 @@ export function GameRow({
     const restoreId = remaining.some((profile) => profile.id === pending.previousActiveProfileId)
       ? pending.previousActiveProfileId
       : remaining[0].id
-    await saveProfileSet({ activeProfileId: restoreId, profiles: remaining })
-  }, [getProfileRuntimeConfig, saveProfileSet])
+    const restored = await saveProfileSet({ activeProfileId: restoreId, profiles: remaining })
+    // Main refuses a switch away from a profile while the game launches (#843).
+    // A "+" profile starts as a copy of the one it is restored to, so this is
+    // not expected, but if it happens the profile stays, and the user is told.
+    if (restored?.success === false) {
+      const name = latest.profiles.find((profile) => profile.id === pending.newProfileId)?.name
+      notify(`${name ?? 'The new profile'} was kept. ${restored.error}`, 'warn')
+    }
+  }, [getProfileRuntimeConfig, notify, saveProfileSet])
 
   const handleCreateProfile = async (name: string, options?: { trackAsPending?: boolean }) => {
     const trimmedName = name.trim()
@@ -203,7 +228,13 @@ export function GameRow({
       profiles: [...baseProfiles, newProfile]
     }
 
-    await saveProfileSet(updatedProfileSet)
+    // A copy of the active profile enables what it does, so main has no reason
+    // to refuse this (#843). Handled anyway: nothing was created.
+    const created = await saveProfileSet(updatedProfileSet)
+    if (created?.success === false) {
+      notify(created.error, 'warn')
+      return
+    }
     if (options?.trackAsPending) {
       pendingNewProfileRef.current = { newProfileId: newProfile.id, previousActiveProfileId }
       // If the editor was closed while this save was in flight, the close effect
@@ -274,12 +305,15 @@ export function GameRow({
 
     // Not gated on `isRunning`, and that is the fix rather than an oversight
     // (#843). A row whose game is not running skips the diff branch below and
-    // falls through to a bare `saveProfileSet`, and that save is what calls
+    // falls through to a bare commit, which used to call
     // `abortActiveLaunches(gameKey)` in main. Since `activeLaunchControllers`
-    // holds one controller per GAME, the abort takes down the entire in-flight
-    // sequence rather than the leaving entry, and the game never starts.
+    // holds one controller per GAME, the abort took down the entire in-flight
+    // sequence rather than the leaving entry, and the game never started. Main
+    // now refuses that commit instead, but only while THIS game launches; the
+    // lock here also covers another game's launch and main's settle window
+    // (#875 decision 9).
     //
-    // Main already refuses this: `switch-profile-apps` bails on
+    // Main refuses the other path too: `switch-profile-apps` bails on
     // `isAnyLaunchActive() || hasOtherActiveLaunchControllers()`. Only the
     // empty-diff fall-through was more permissive than the path beside it, so
     // this makes the two agree rather than inventing a rule.
@@ -289,16 +323,15 @@ export function GameRow({
     // `finally` when its sequence returns, and every launch initiator takes the
     // lock through `launchLock.run`, synchronously, before its IPC goes out.
     //
-    // This is the entry gate and it reads the PROP, which is correct here
-    // because nothing has suspended yet. It is not the last word: everything
-    // after this point is separated from the save by at least one await, so the
-    // authoritative check is the one immediately before `saveProfileSet`, which
-    // reads the lock as it is then. Refusing early is still worth it, because it
-    // spares an IPC round-trip and, on a running row, avoids raising a switch
-    // confirmation for something that is going to be refused anyway. The toast
-    // says which of the three it is: this game launching, another game, or
-    // main's settle window with the seconds left (#875).
-    const refusal = describeLaunchRefusal(launchState, game.name)
+    // This is the entry gate. It is not the last word: everything after this
+    // point is separated from the commit by at least one await, so the
+    // authoritative check is the one immediately before `setActiveProfile`,
+    // which reads the lock as it is then. Refusing early is still worth it,
+    // because it spares an IPC round-trip and, on a running row, avoids raising
+    // a switch confirmation for something that is going to be refused anyway.
+    // The toast says which of the three it is: this game launching, another
+    // game, or main's settle window with the seconds left (#875).
+    const refusal = getLaunchRefusal()
     if (refusal) {
       notify(refusal, 'warn')
       return
@@ -309,13 +342,12 @@ export function GameRow({
     const currentProfile = getActiveGameProfile(latestProfileSet)
     const nextProfile = latestProfileSet.profiles.find((profile) => profile.id === nextProfileId)
 
+    // Deleted after the menu was drawn. Nothing has moved yet, so this only
+    // says so, in the words the commit uses for the same case.
     if (!nextProfile) {
+      const shownName = profileSet.profiles.find((profile) => profile.id === nextProfileId)?.name
+      notify(`${shownName ?? 'That profile'} no longer exists.`, 'warn')
       return
-    }
-
-    const updatedProfileSet = {
-      ...latestProfileSet,
-      activeProfileId: nextProfile.id
     }
 
     try {
@@ -437,7 +469,9 @@ export function GameRow({
       // `onRunningStateRefresh` are both awaited above, and when the diff is
       // empty `switchProfileApps` is skipped entirely, so main's own launch
       // guard never runs. A launch starting during either await would otherwise
-      // arrive here unopposed and be aborted by the save.
+      // arrive here unopposed. Main refuses the commit while this game launches
+      // (#843), but not during another game's launch or the settle window, which
+      // this check covers.
       //
       // Bailing here can leave a switch half applied, when `switchProfileApps`
       // succeeded and a launch began during the refresh that follows it. That
@@ -457,21 +491,43 @@ export function GameRow({
         return
       }
 
-      // The save is what cancels a pending UAC handoff the outgoing profile
+      // The commit is what cancels a pending UAC handoff the outgoing profile
       // leaves behind, and it is reached on every switch, including the ones
       // that skip `switchProfileApps` entirely because the diff is empty
-      // (#782). Nothing is read back from it: main pushes that note to the toast
-      // layer itself, because three other callers change the active profile the
-      // same way and none of them would think to look for it here.
-      await saveProfileSet(updatedProfileSet)
+      // (#782). The stranded-prompt note is not read back from it: main pushes
+      // it to the toast layer itself, because three other callers change the
+      // active profile the same way and none of them would think to look.
+      //
+      // Only the id is sent, never the set read above (#1130). That copy is
+      // from before `switchProfileApps`, which can run for seconds, and saving
+      // it undid any rename, delete or slot shift saved in the meantime.
+      const committed = await setActiveProfile(nextProfile.id)
+      // Refused: this game is launching after all (main's check, which a reset
+      // renderer lock cannot get past), or the profile was deleted meanwhile.
+      // Nothing was written, so no "Switched to", and a pending "+" profile is
+      // still pending.
+      if (!committed.success) {
+        notify(
+          committed.reason === 'launch-active'
+            ? committed.error
+            : `${nextProfile.name} no longer exists.`,
+          'warn'
+        )
+        return
+      }
       // Switching to another profile keeps the pending "+" profile on purpose,
       // so it's no longer a discard-on-close candidate (#453).
       pendingNewProfileRef.current = null
       closeProfileMenu(true)
+      // The destination as committed, not as read before the switch: a rename
+      // or new game arguments saved while it ran are what the toast describes.
+      const destination =
+        committed.storedSet?.profiles.find((profile) => profile.id === nextProfile.id) ??
+        nextProfile
       // Folded into this one toast, never a second: both would write the same
       // live region in one turn and a screen reader would read only the last.
-      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, nextProfile, game)
-      const switchMessage = switchWarning || `Switched to ${nextProfile.name}`
+      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, destination, game)
+      const switchMessage = switchWarning || `Switched to ${destination.name}`
       notify(
         gameArgsNote ? `${switchMessage.replace(/\.?$/, '.')} ${gameArgsNote}` : switchMessage,
         switchWarning ? 'warn' : 'success',
@@ -849,6 +905,7 @@ export function GameRow({
                   pendingNewProfileRef.current = null
                 }}
                 onDiscarded={discardPendingProfile}
+                getLaunchRefusal={getLaunchRefusal}
                 onLaunchRequest={(launcher) => {
                   handleLaunchRequest.current = launcher
                 }}

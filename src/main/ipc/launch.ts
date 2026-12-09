@@ -4,7 +4,8 @@ import {
   buildActiveProfileLaunchEntries,
   buildNamedProfileLaunchEntries,
   getNamedProfileLeavingKeys,
-  getProfileLaunchEntryId
+  getProfileLaunchEntryId,
+  hasStoredNamedProfile
 } from '../profiles'
 import {
   type KillResult,
@@ -250,6 +251,15 @@ export function registerLaunchHandlers(): void {
       const profileIdValidationError = validateProfileIds(fromProfileId, toProfileId)
       if (profileIdValidationError) {
         return profileIdValidationError
+      }
+
+      // Before anything is closed (#843). The entry builder below resolves an
+      // unknown id to the first profile, so a target deleted after the menu was
+      // drawn would close the outgoing apps and start some other profile's, and
+      // the commit after it refuses the missing id: apps moved, profile
+      // unchanged (#879 decision 5).
+      if (!hasStoredNamedProfile(gameKey, toProfileId)) {
+        return { success: false, error: 'That profile no longer exists.' }
       }
 
       const gamePaths = getStoredStringRecord('gamePaths')

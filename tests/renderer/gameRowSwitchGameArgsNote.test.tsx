@@ -18,7 +18,7 @@ import { createRoot, type Root } from 'react-dom/client'
 const notifyMock = vi.fn()
 const switchProfileAppsMock = vi.fn()
 const getProfileSwitchDiffMock = vi.fn()
-const saveProfileSetMock = vi.fn()
+const setActiveProfileMock = vi.fn()
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: vi.fn(),
@@ -63,7 +63,9 @@ vi.mock('../../src/renderer/src/hooks/useGameProfile', () => ({
     profileState: { killControlsEnabled: true, relaunchControlsEnabled: true },
     loadProfileSet: vi.fn().mockResolvedValue(PROFILE_SET),
     getProfileRuntimeConfig: vi.fn().mockResolvedValue(PROFILE_SET),
-    saveProfileSet: saveProfileSetMock
+    saveProfileSet: vi.fn(),
+    // The switch commits through this (#843).
+    setActiveProfile: setActiveProfileMock
   })
 }))
 
@@ -153,8 +155,8 @@ async function switchToProfile(name: string): Promise<void> {
 beforeEach(() => {
   notifyMock.mockClear()
   switchProfileAppsMock.mockReset()
-  saveProfileSetMock.mockReset()
-  saveProfileSetMock.mockResolvedValue(undefined)
+  setActiveProfileMock.mockReset()
+  setActiveProfileMock.mockResolvedValue({ success: true })
   getProfileSwitchDiffMock.mockReset()
   getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
   switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
@@ -170,7 +172,7 @@ describe('the switch toast names when the new game arguments apply (#861)', () =
     await renderRow(true)
     await switchToProfile('VR')
 
-    expect(saveProfileSetMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
     expect(notifyMock).toHaveBeenCalledTimes(1)
     expect(notifyMock).toHaveBeenCalledWith(`Switched to VR. ${NOTE}`, 'success', 5000)
   })

@@ -128,7 +128,8 @@ async function loadConfigHandlers(initialStore: Record<string, unknown>) {
   const processesMock = {
     publishRunningApps: vi.fn(async () => {}),
     abortActiveLaunches,
-    cancelPendingElevatedHandoffs
+    cancelPendingElevatedHandoffs,
+    isLaunchActiveForGame: vi.fn(() => false)
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)

@@ -71,7 +71,11 @@ async function loadConfigModule(initial: StoredState) {
     publishRunningApps: vi.fn(async () => {}),
     abortActiveLaunches: state.abortActiveLaunches,
     cancelDepartingHandoffs: state.cancelDepartingHandoffs,
-    cancelPendingElevatedHandoffs: state.cancelPendingElevatedHandoffs
+    cancelPendingElevatedHandoffs: state.cancelPendingElevatedHandoffs,
+    // Real, for the same reason as the two above: the refusal is decided by
+    // the registry the tests register launches into (#843). A stub would let
+    // every test below pass whatever the guard does.
+    isLaunchActiveForGame: state.isLaunchActiveForGame
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({
@@ -111,6 +115,36 @@ async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 
 const saveProfile = (gameKey: string, profileSet: unknown) =>
   invoke('save-profile', gameKey, profileSet)
+
+/**
+ * The two writes that switch a profile (#843). `save-profile` carries a whole
+ * set and is what the editor's save and delete send; `set-active-profile`
+ * carries only the id and is what the row's switch sends. Both run the same
+ * departure, so every switch case below runs against both.
+ */
+const SWITCH_CHANNELS = ['save-profile', 'set-active-profile'] as const
+type SwitchChannel = (typeof SWITCH_CHANNELS)[number]
+
+function switchProfile(
+  channel: SwitchChannel,
+  gameKey: string,
+  next: { activeProfileId: string }
+): Promise<unknown> {
+  return channel === 'save-profile'
+    ? saveProfile(gameKey, next)
+    : invoke('set-active-profile', gameKey, next.activeProfileId)
+}
+
+function storedActiveProfileId(gameKey: string): unknown {
+  return (storedState.profiles?.[gameKey] as { activeProfileId?: unknown } | undefined)
+    ?.activeProfileId
+}
+
+function storeChangeNotices(): unknown[] {
+  return sendToRenderer.mock.calls
+    .filter(([channel]) => channel === 'store-config-changed')
+    .map(([, payload]) => payload)
+}
 
 const utility = (id: string) => ({ id, enabled: true })
 
@@ -154,23 +188,56 @@ beforeEach(() => {
   killedHosts.length = 0
 })
 
-// A launch still in flight belongs to the profile being left, so the switch
-// stops it. Scoped to this game, so a switch on one game never stops another
-// game's launch (#842). Stopping the sequence is not the same as killing its
-// prompts any more (#873): that is the next tests' business.
-test('a switch stops the outgoing launch and only that game (#842)', async () => {
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
-  })
-  const acLaunch = state.registerActiveLaunch('ac')
-  const accLaunch = state.registerActiveLaunch('acc')
+// A switch that leaves a slot behind while this game's launch is in flight is
+// refused, and writes nothing (#843). It used to stop the whole sequence,
+// entries the incoming profile keeps included, so the game never started. The
+// renderer refuses it too, but its lock lives in renderer state that a reload
+// or a list remount resets, so main has to be the one that cannot be talked
+// past. Nothing else moves either: the launch runs on, its prompts survive,
+// and no change notice goes out for a write that did not happen.
+test.each(SWITCH_CHANNELS)(
+  'a switch is refused while the game launches, and writes nothing (%s, #843)',
+  async (channel) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    const acLaunch = state.registerActiveLaunch('ac')
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
 
-  await saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))
+    const reply = await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-  expect(acLaunch.signal.aborted).toBe(true)
-  expect(accLaunch.signal.aborted).toBe(false)
-})
+    expect(reply).toMatchObject({
+      success: false,
+      reason: 'launch-active',
+      error: expect.stringContaining('still launching')
+    })
+    expect(storedActiveProfileId('ac')).toBe('quiet')
+    expect(acLaunch.signal.aborted).toBe(false)
+    expect(killedHosts).toEqual([])
+    expect(pushedStrandedCounts()).toEqual([])
+    expect(storeChangeNotices()).toEqual([])
+  }
+)
+
+// Scoped to this game, both ways: another game's launch neither refuses the
+// switch nor is stopped by it (#842, and #875 decision 9 item 4).
+test.each(SWITCH_CHANNELS)(
+  "another game's launch neither refuses a switch nor is stopped by it (%s, #842)",
+  async (channel) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    const accLaunch = state.registerActiveLaunch('acc')
+
+    const reply = await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
+
+    expect(reply).toMatchObject({ success: true })
+    expect(storedActiveProfileId('ac')).toBe('loud')
+    expect(accLaunch.signal.aborted).toBe(false)
+  }
+)
 
 // The guard that makes the abort safe. `save-profile` is also the editor's
 // Save, and aborting a live launch because the user edited the profile they are
@@ -196,64 +263,77 @@ test('editing the active profile does not stop a launch in flight (#842)', async
 // Profile "quiet" holds the app with the unanswered prompt and profile "loud"
 // does not, so the switch leaves it behind. The incoming profile's own prompt
 // and another game's prompt on the same slot key both survive.
-test('a switch kills only the prompt of an app the outgoing profile alone enabled (#782)', async () => {
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
-  })
-  pendingHandoff('leaving', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
-  pendingHandoff('incoming', { gameKey: 'ac', appKey: 'simhub', appPath: APP_PATHS.simhub })
-  pendingHandoff('other game', {
-    gameKey: 'acc',
-    appKey: 'customapp1',
-    appPath: APP_PATHS.customapp1
-  })
+test.each(SWITCH_CHANNELS)(
+  'a switch kills only the prompt of an app the outgoing profile alone enabled (%s, #782)',
+  async (channel) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    pendingHandoff('leaving', {
+      gameKey: 'ac',
+      appKey: 'customapp1',
+      appPath: APP_PATHS.customapp1
+    })
+    pendingHandoff('incoming', { gameKey: 'ac', appKey: 'simhub', appPath: APP_PATHS.simhub })
+    pendingHandoff('other game', {
+      gameKey: 'acc',
+      appKey: 'customapp1',
+      appPath: APP_PATHS.customapp1
+    })
 
-  await saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))
+    await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-  expect(killedHosts).toEqual(['leaving'])
-  // Killing the host leaves the consent dialog on screen, so the count has to
-  // reach the renderer or the user is never told it is dead (#809).
-  expect(pushedStrandedCounts()).toEqual([1])
-})
+    expect(killedHosts).toEqual(['leaving'])
+    // Killing the host leaves the consent dialog on screen, so the count has to
+    // reach the renderer or the user is never told it is dead (#809).
+    expect(pushedStrandedCounts()).toEqual([1])
+  }
+)
 
 // The count is what this save killed, not a shared tally somebody else may have
 // left behind or may still need (#873). Two leaving prompts are reported as two;
 // a second save of the same switch finds nothing left and reports nothing.
-test('a switch reports exactly the prompts it killed, once (#873)', async () => {
-  const twoLeaving = { quiet: ['customapp1', 'crewchief'], loud: ['simhub'] }
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', twoLeaving) }
-  })
-  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
-  pendingHandoff('crew', { gameKey: 'ac', appKey: 'crewchief', appPath: APP_PATHS.crewchief })
+test.each(SWITCH_CHANNELS)(
+  'a switch reports exactly the prompts it killed, once (%s, #873)',
+  async (channel) => {
+    const twoLeaving = { quiet: ['customapp1', 'crewchief'], loud: ['simhub'] }
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', twoLeaving) }
+    })
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+    pendingHandoff('crew', { gameKey: 'ac', appKey: 'crewchief', appPath: APP_PATHS.crewchief })
 
-  await saveProfile('ac', profileSet('loud', twoLeaving))
-  await saveProfile('ac', profileSet('quiet', twoLeaving))
-  await saveProfile('ac', profileSet('loud', twoLeaving))
+    await switchProfile(channel, 'ac', profileSet('loud', twoLeaving))
+    await switchProfile(channel, 'ac', profileSet('quiet', twoLeaving))
+    await switchProfile(channel, 'ac', profileSet('loud', twoLeaving))
 
-  expect(killedHosts).toEqual(['admin', 'crew'])
-  expect(pushedStrandedCounts()).toEqual([2])
-})
+    expect(killedHosts).toEqual(['admin', 'crew'])
+    expect(pushedStrandedCounts()).toEqual([2])
+  }
+)
 
 // A host that already exited, whose callback simply has not run yet, was not
 // killed, so its prompt is not stranded either and nothing may claim it was.
-test('a prompt whose host was already gone is not reported (#873)', async () => {
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
-  })
-  pendingHandoff(
-    'exited',
-    { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 },
-    false
-  )
+test.each(SWITCH_CHANNELS)(
+  'a prompt whose host was already gone is not reported (%s, #873)',
+  async (channel) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    pendingHandoff(
+      'exited',
+      { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 },
+      false
+    )
 
-  await saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))
+    await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-  expect(pushedStrandedCounts()).toEqual([])
-})
+    expect(pushedStrandedCounts()).toEqual([])
+  }
+)
 
 // Deleting the ACTIVE profile moves `activeProfileId` to whatever survives,
 // which is a switch by every definition this handler uses (Codex P2 on #782).
@@ -292,100 +372,116 @@ test('deleting the active profile keeps a prompt the new active profile also ena
 
 // The over-cancel half. An app both profiles enable is not leaving, so its
 // prompt is still worth answering and must survive the switch, and with nothing
-// leaving the launch in flight is not stopped either.
-test('a switch leaves a prompt alone when the incoming profile enables it too (#782)', async () => {
-  const shared = { quiet: ['customapp1'], loud: ['customapp1', 'simhub'] }
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', shared) }
-  })
-  const acLaunch = state.registerActiveLaunch('ac')
-  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+// leaving the launch in flight is not stopped either. Nor is the switch refused
+// (#843): it stops nothing, so it is not a departure, and the write lands.
+test.each(SWITCH_CHANNELS)(
+  'a switch leaves a prompt alone when the incoming profile enables it too (%s, #782)',
+  async (channel) => {
+    const shared = { quiet: ['customapp1'], loud: ['customapp1', 'simhub'] }
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', shared) }
+    })
+    const acLaunch = state.registerActiveLaunch('ac')
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
 
-  await saveProfile('ac', profileSet('loud', shared))
+    const reply = await switchProfile(channel, 'ac', profileSet('loud', shared))
 
-  expect(killedHosts).toEqual([])
-  expect(acLaunch.signal.aborted).toBe(false)
-})
+    expect(killedHosts).toEqual([])
+    expect(acLaunch.signal.aborted).toBe(false)
+    expect(reply).toMatchObject({ success: true })
+    expect(storedActiveProfileId('ac')).toBe('loud')
+  }
+)
 
 // Two slots, one exe, different `appArgs` (#357). Comparing paths alone calls
 // the outgoing slot retained because the incoming profile happens to run the
 // same binary, so the old prompt survives and approving it launches that exe
 // with the OUTGOING slot's arguments (Codex P1 on #782). And the other way:
 // the retained slot's prompt on that same exe must survive.
-test('two slots on one exe: only the leaving slot loses its prompt (#782)', async () => {
-  const sharedExe = 'C:/Tools/Shared Utility.exe'
-  const sets = (activeProfileId: string) => ({
-    activeProfileId,
-    profiles: [
-      { id: 'quiet', name: 'quiet', utilities: [utility('customapp1')] },
-      { id: 'loud', name: 'loud', utilities: [utility('customapp2')] }
-    ]
-  })
-  await loadConfigModule({
-    appPaths: { customapp1: sharedExe, customapp2: sharedExe },
-    customSlots: 2,
-    profiles: { ac: sets('quiet') }
-  })
-  pendingHandoff('leaving', { gameKey: 'ac', appKey: 'customapp1', appPath: sharedExe })
-  pendingHandoff('retained', { gameKey: 'ac', appKey: 'customapp2', appPath: sharedExe })
-  // The registry stores the path AS LAUNCHED while the leaving set comes from
-  // the current config, so a slot whose exe was edited in Settings mid-prompt
-  // has to be matched by its key alone (Codex P2 on #842).
-  pendingHandoff('leaving, older exe', {
-    gameKey: 'ac',
-    appKey: 'customapp1',
-    appPath: 'C:/Tools/Some Older Binary.exe'
-  })
+test.each(SWITCH_CHANNELS)(
+  'two slots on one exe: only the leaving slot loses its prompt (%s, #782)',
+  async (channel) => {
+    const sharedExe = 'C:/Tools/Shared Utility.exe'
+    const sets = (activeProfileId: string) => ({
+      activeProfileId,
+      profiles: [
+        { id: 'quiet', name: 'quiet', utilities: [utility('customapp1')] },
+        { id: 'loud', name: 'loud', utilities: [utility('customapp2')] }
+      ]
+    })
+    await loadConfigModule({
+      appPaths: { customapp1: sharedExe, customapp2: sharedExe },
+      customSlots: 2,
+      profiles: { ac: sets('quiet') }
+    })
+    pendingHandoff('leaving', { gameKey: 'ac', appKey: 'customapp1', appPath: sharedExe })
+    pendingHandoff('retained', { gameKey: 'ac', appKey: 'customapp2', appPath: sharedExe })
+    // The registry stores the path AS LAUNCHED while the leaving set comes from
+    // the current config, so a slot whose exe was edited in Settings mid-prompt
+    // has to be matched by its key alone (Codex P2 on #842).
+    pendingHandoff('leaving, older exe', {
+      gameKey: 'ac',
+      appKey: 'customapp1',
+      appPath: 'C:/Tools/Some Older Binary.exe'
+    })
 
-  await saveProfile('ac', sets('loud'))
+    await switchProfile(channel, 'ac', sets('loud'))
 
-  expect(killedHosts).toEqual(['leaving', 'leaving, older exe'])
-  expect(pushedStrandedCounts()).toEqual([2])
-})
+    expect(killedHosts).toEqual(['leaving', 'leaving, older exe'])
+    expect(pushedStrandedCounts()).toEqual([2])
+  }
+)
 
 // A switch never stops the game, so it must never kill the game's own prompt
 // either: that would silently kill a game launch the user is still being
 // prompted for, and the game is not in the incoming profile's start list to
 // recover it. The game's handoff carries the game key, which no leaving utility
-// slot can, and this holds whether or not its sequence is still running (#873).
-test('a switch never kills the prompt of the game itself (#782)', async () => {
-  const sets = (activeProfileId: string) => ({
-    activeProfileId,
-    profiles: [
-      { id: 'quiet', name: 'quiet', utilities: [utility('customapp1')] },
-      { id: 'loud', name: 'loud', utilities: [utility('simhub')] }
-    ]
-  })
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    gamePaths: { ac: 'C:/Games/AssettoCorsa.exe' },
-    profiles: { ac: sets('quiet') }
-  })
-  state.registerActiveLaunch('ac')
-  pendingHandoff('game', { gameKey: 'ac', appKey: 'ac', appPath: 'C:/Games/AssettoCorsa.exe' })
-  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+// slot can (#873). A prompt past its grace window outlives the sequence that
+// raised it, so this is a switch with no launch in flight: one during the
+// launch is refused before it reaches the cancel (#843).
+test.each(SWITCH_CHANNELS)(
+  'a switch never kills the prompt of the game itself (%s, #782)',
+  async (channel) => {
+    const sets = (activeProfileId: string) => ({
+      activeProfileId,
+      profiles: [
+        { id: 'quiet', name: 'quiet', utilities: [utility('customapp1')] },
+        { id: 'loud', name: 'loud', utilities: [utility('simhub')] }
+      ]
+    })
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      gamePaths: { ac: 'C:/Games/AssettoCorsa.exe' },
+      profiles: { ac: sets('quiet') }
+    })
+    pendingHandoff('game', { gameKey: 'ac', appKey: 'ac', appPath: 'C:/Games/AssettoCorsa.exe' })
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
 
-  await saveProfile('ac', sets('loud'))
+    await switchProfile(channel, 'ac', sets('loud'))
 
-  // There IS something leaving, so this is a real switch and the cancel ran.
-  expect(killedHosts).toEqual(['admin'])
-})
+    // There IS something leaving, so this is a real switch and the cancel ran.
+    expect(killedHosts).toEqual(['admin'])
+  }
+)
 
 // A tripwire rather than coverage: no current producer registers a handoff
 // without a slot, but "unknown slot" must never collapse into "some key" if the
 // key source is ever loosened (CodeRabbit on #842).
-test('a handoff with no recorded slot is never killed by a switch (#842)', async () => {
-  await loadConfigModule({
-    appPaths: APP_PATHS,
-    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
-  })
-  pendingHandoff('no slot', { gameKey: 'ac', appPath: APP_PATHS.customapp1 })
+test.each(SWITCH_CHANNELS)(
+  'a handoff with no recorded slot is never killed by a switch (%s, #842)',
+  async (channel) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    pendingHandoff('no slot', { gameKey: 'ac', appPath: APP_PATHS.customapp1 })
 
-  await saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))
+    await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-  expect(killedHosts).toEqual([])
-})
+    expect(killedHosts).toEqual([])
+  }
+)
 
 // Ownership is decided by SLOT MEMBERSHIP, not by what the profile can launch
 // right now. A handoff is created while the slot has an exe; clearing that exe
@@ -393,38 +489,42 @@ test('a handoff with no recorded slot is never killed by a switch (#842)', async
 // profile entirely, so the switch found nothing leaving and approving the old
 // prompt still started the executable recorded at launch time (Codex P2 on
 // #842).
-test('a slot whose path was cleared is still leaving (#842)', async () => {
-  await loadConfigModule({
-    // customapp1 has NO configured path, and is the slot with the pending prompt.
-    appPaths: { simhub: 'C:/Tools/SimHub.exe' },
-    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
-  })
-  const acLaunch = state.registerActiveLaunch('ac')
-  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+test.each(SWITCH_CHANNELS)(
+  'a slot whose path was cleared is still leaving (%s, #842)',
+  async (channel) => {
+    await loadConfigModule({
+      // customapp1 has NO configured path, and is the slot with the pending prompt.
+      appPaths: { simhub: 'C:/Tools/SimHub.exe' },
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
 
-  await saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))
+    await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-  expect(killedHosts).toEqual(['admin'])
-  expect(acLaunch.signal.aborted).toBe(true)
-})
+    expect(killedHosts).toEqual(['admin'])
+  }
+)
 
 // Fire-and-forget protects a RUNNING app from being closed; it does not keep a
 // departed profile's prompt alive (Codex P2 on #842).
-test('a switch kills a leaving prompt even when the outgoing profile does not track (#842)', async () => {
-  const untrackedQuiet = {
-    activeProfileId: 'quiet',
-    profiles: [
-      { id: 'quiet', name: 'quiet', trackingEnabled: false, utilities: [utility('customapp1')] },
-      { id: 'loud', name: 'loud', utilities: [utility('simhub')] }
-    ]
+test.each(SWITCH_CHANNELS)(
+  'a switch kills a leaving prompt even when the outgoing profile does not track (%s, #842)',
+  async (channel) => {
+    const untrackedQuiet = {
+      activeProfileId: 'quiet',
+      profiles: [
+        { id: 'quiet', name: 'quiet', trackingEnabled: false, utilities: [utility('customapp1')] },
+        { id: 'loud', name: 'loud', utilities: [utility('simhub')] }
+      ]
+    }
+    await loadConfigModule({ appPaths: APP_PATHS, profiles: { ac: untrackedQuiet } })
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+
+    await switchProfile(channel, 'ac', { ...untrackedQuiet, activeProfileId: 'loud' })
+
+    expect(killedHosts).toEqual(['admin'])
   }
-  await loadConfigModule({ appPaths: APP_PATHS, profiles: { ac: untrackedQuiet } })
-  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
-
-  await saveProfile('ac', { ...untrackedQuiet, activeProfileId: 'loud' })
-
-  expect(killedHosts).toEqual(['admin'])
-})
+)
 
 // A save for a game that has never been switched (flat legacy profile, no
 // `activeProfileId` on either side) must not throw or cancel.
@@ -440,11 +540,41 @@ test('a legacy flat profile save cancels nothing (#782)', async () => {
   expect(killedHosts).toEqual([])
 })
 
-// The bulk write gets the same departure rule, per game, so the two writes
-// cannot disagree about a pending prompt (#841). Settings writes its whole copy
-// of the profiles, which can carry an `activeProfileId` older than the one on
-// disk; a game whose active profile does not move is left alone.
-test('save-profiles kills the prompts a game leaves, and reports them once (#841)', async () => {
+// Settings writes its whole copy of the profiles, and that copy can carry an
+// `activeProfileId` older than the one on disk: a switch that finished while
+// Settings held a custom-slot removal (#843). Settings never chooses an active
+// profile, so the stored one wins while it still exists. Writing the copy's id
+// would undo the switch, and stop a launch or kill prompts the profile now
+// active still needs.
+test('save-profiles keeps the stored active profile over a stale copy (#843)', async () => {
+  const acc = profileSet('main', { main: ['customapp1'] })
+  await loadConfigModule({
+    appPaths: APP_PATHS,
+    profiles: { ac: profileSet('loud', QUIET_TO_LOUD), acc }
+  })
+  const acLaunch = state.registerActiveLaunch('ac')
+  pendingHandoff('ac admin', {
+    gameKey: 'ac',
+    appKey: 'simhub',
+    appPath: APP_PATHS.simhub
+  })
+
+  await invoke('save-profiles', { ac: profileSet('quiet', QUIET_TO_LOUD), acc })
+
+  expect(storedActiveProfileId('ac')).toBe('loud')
+  expect(killedHosts).toEqual([])
+  expect(pushedStrandedCounts()).toEqual([])
+  expect(acLaunch.signal.aborted).toBe(false)
+})
+
+// The departure that is left: the copy no longer has the stored active profile,
+// so there is nothing to keep and its own id is used. That is still a switch,
+// with the bulk write getting the same departure rule as save-profile, per
+// game, so the two cannot disagree about a pending prompt (#841). Another game
+// whose active profile does not move is left alone. Nothing is refused here,
+// because refusing the whole write would drop a slot removal's renumbering of
+// every other game (#843).
+test('save-profiles without the stored active profile kills the prompts it leaves (#841)', async () => {
   const acc = profileSet('main', { main: ['customapp1'] })
   await loadConfigModule({
     appPaths: APP_PATHS,
@@ -461,8 +591,9 @@ test('save-profiles kills the prompts a game leaves, and reports them once (#841
     appPath: APP_PATHS.customapp1
   })
 
-  await invoke('save-profiles', { ac: profileSet('loud', QUIET_TO_LOUD), acc })
+  await invoke('save-profiles', { ac: profileSet('loud', { loud: ['simhub'] }), acc })
 
+  expect(storedActiveProfileId('ac')).toBe('loud')
   expect(killedHosts).toEqual(['ac admin'])
   expect(pushedStrandedCounts()).toEqual([1])
 })
@@ -482,4 +613,78 @@ test('save-profiles that moves no active profile kills nothing (#841)', async ()
 
   expect(killedHosts).toEqual([])
   expect(pushedStrandedCounts()).toEqual([])
+})
+
+// The row's switch commits through `set-active-profile`, which changes the
+// stored `activeProfileId` and nothing else (#843). It used to save the whole
+// set it had read before `switch-profile-apps`, seconds earlier, so an editor
+// rename or delete that landed in between was undone. The reply carries the set
+// as stored, so the row shows what is on disk without a second read.
+test('set-active-profile changes only the active profile, and replies with the stored set (#843)', async () => {
+  const stored = profileSet('quiet', QUIET_TO_LOUD)
+  stored.profiles[1].name = 'Loud, renamed while the switch ran'
+  await loadConfigModule({ appPaths: APP_PATHS, profiles: { ac: stored } })
+
+  const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+  const expected = { ...stored, activeProfileId: 'loud' }
+  expect(storedState.profiles?.ac).toEqual(expected)
+  expect(reply).toEqual({ success: true, profileSet: expected })
+  expect(storeChangeNotices()).toEqual([{ reason: 'save-profile', keys: ['profiles'] }])
+})
+
+// A profile deleted after the menu was drawn. Falling back to some other profile
+// would switch to one the user never picked, so nothing is written, and the
+// stored set comes back for the row to redraw from.
+test('set-active-profile refuses a profile that no longer exists (#843)', async () => {
+  const stored = profileSet('quiet', QUIET_TO_LOUD)
+  await loadConfigModule({ appPaths: APP_PATHS, profiles: { ac: stored } })
+  pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+
+  const reply = await invoke('set-active-profile', 'ac', 'deleted')
+
+  expect(reply).toEqual({ success: false, reason: 'profile-missing', profileSet: stored })
+  expect(storedState.profiles?.ac).toEqual(stored)
+  expect(killedHosts).toEqual([])
+  expect(storeChangeNotices()).toEqual([])
+})
+
+// The refusal while the game launches carries the stored set as well, so the
+// row can show the profile that is still active.
+test('set-active-profile refused during a launch replies with the stored set (#843)', async () => {
+  const stored = profileSet('quiet', QUIET_TO_LOUD)
+  await loadConfigModule({ appPaths: APP_PATHS, profiles: { ac: stored } })
+  state.registerActiveLaunch('ac')
+
+  const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+  expect(reply).toMatchObject({ success: false, reason: 'launch-active', profileSet: stored })
+})
+
+// A game with no stored set yet (a legacy flat profile, or none at all) has no
+// named profile to switch to. Nothing is invented for it.
+test.each([
+  ['a legacy flat profile', { simhub: true }],
+  ['no stored entry', undefined]
+])('set-active-profile with %s writes nothing (#843)', async (_label, entry) => {
+  await loadConfigModule({ appPaths: APP_PATHS, profiles: entry ? { ac: entry } : {} })
+
+  const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+  expect(reply).toMatchObject({ success: false, reason: 'profile-missing' })
+  expect(storedState.profiles?.ac).toEqual(entry)
+  expect(storeChangeNotices()).toEqual([])
+})
+
+// What every save-profile caller now reads: a plain reply on success, and on a
+// refusal main's own sentence, so no caller has to compose one.
+test('save-profile replies success on a write that lands (#843)', async () => {
+  await loadConfigModule({
+    appPaths: APP_PATHS,
+    profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+  })
+
+  await expect(saveProfile('ac', profileSet('loud', QUIET_TO_LOUD))).resolves.toEqual({
+    success: true
+  })
 })

@@ -419,9 +419,16 @@ export function abortActiveLaunches(gameKey?: string, options?: KillProfileAppsO
  * the incoming profile does not enable (#782, #873). Returns how many hosts it
  * killed, for the caller to report as stranded prompts (#809).
  *
- * Shared by every departure (the switch, `save-profile`, `save-profiles`), so
- * they cannot drift apart again: #841 was `save-profiles` simply not doing
- * what `save-profile` did.
+ * Shared by every departure (the switch, `save-profile`, `set-active-profile`,
+ * `save-profiles`), so they cannot drift apart again: #841 was `save-profiles`
+ * simply not doing what `save-profile` did.
+ *
+ * The launch it stops is rarely a live one any more (#843). `save-profile` and
+ * `set-active-profile` refuse a departure while this game's sequence runs, the
+ * switch passes its own controller as `except`, and `save-profiles` keeps the
+ * stored active profile while it can. What remains is a Settings copy that no
+ * longer has the stored active profile at all. The hosts it kills are mostly
+ * prompts that outlived their sequence past the grace window.
  *
  * Regardless of tracking. Fire-and-forget protects a RUNNING app from being
  * closed; it does not keep a departed profile's prompt alive (Codex P2 on

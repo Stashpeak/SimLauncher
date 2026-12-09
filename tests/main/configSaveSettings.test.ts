@@ -75,7 +75,8 @@ async function loadConfigModule() {
     publishRunningApps: vi.fn(async () => {}),
     abortActiveLaunches: vi.fn(),
     cancelDepartingHandoffs: vi.fn(() => 0),
-    cancelPendingElevatedHandoffs: vi.fn(() => 0)
+    cancelPendingElevatedHandoffs: vi.fn(() => 0),
+    isLaunchActiveForGame: vi.fn(() => false)
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({

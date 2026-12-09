@@ -30,6 +30,10 @@ import { createRoot, type Root } from 'react-dom/client'
 const notifyMock = vi.fn()
 const launchProfileMock = vi.fn()
 const saveProfileSetMock = vi.fn().mockResolvedValue(undefined)
+// The switch's commit (#843): every switch below goes through this, never
+// through `saveProfileSet`, so the checks that a switch did or did not reach the
+// store are on this mock.
+const setActiveProfileMock = vi.fn()
 const getProfileSwitchDiffMock = vi.fn()
 const switchProfileAppsMock = vi.fn()
 // Controllable too: a switch that started nothing releases its lock BEFORE
@@ -82,7 +86,8 @@ vi.mock('../../src/renderer/src/hooks/useGameProfile', () => ({
     profileState: { killControlsEnabled: true, relaunchControlsEnabled: true },
     loadProfileSet: vi.fn().mockResolvedValue(PROFILE_SET),
     getProfileRuntimeConfig: (...args: unknown[]) => getProfileRuntimeConfigMock(...args),
-    saveProfileSet: saveProfileSetMock
+    saveProfileSet: saveProfileSetMock,
+    setActiveProfile: setActiveProfileMock
   })
 }))
 
@@ -196,6 +201,7 @@ async function clickProfile(name: string): Promise<void> {
 beforeEach(() => {
   vi.clearAllMocks()
   saveProfileSetMock.mockResolvedValue(undefined)
+  setActiveProfileMock.mockResolvedValue({ success: true, profileSet: PROFILE_SET })
   getProfileRuntimeConfigMock.mockResolvedValue(PROFILE_SET)
   switchProfileAppsMock.mockResolvedValue({
     success: true,
@@ -231,7 +237,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
 
     await clickProfile('Race')
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
     // The refusal says what is true: the launch is still running (#875).
     expect(notifyMock).toHaveBeenCalledWith(
       'Assetto Corsa is still launching. Try again when it finishes.',
@@ -277,7 +283,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     // The switch starts while nothing is launching, so it passes the first gate
     // and parks on the profile read.
     await clickProfile('Race')
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     // Only NOW does a launch begin, which the parked closure cannot see.
     await clickLaunch()
@@ -286,7 +292,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
       settleProfileRead?.(PROFILE_SET)
     })
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     await act(async () => {
       settleLaunch?.({ success: true, launchedCount: 1 })
@@ -318,7 +324,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
 
     // Parks on the diff read, having passed the first gate.
     await clickProfile('Race')
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     await clickLaunch()
 
@@ -328,7 +334,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
       settleDiff?.({ toStopCount: 0, toStartCount: 0 })
     })
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     await act(async () => {
       settleLaunch?.({ success: true, launchedCount: 1 })
@@ -360,7 +366,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     })
 
     expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
-    expect(saveProfileSetMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
   })
 
   // Ownership has to end when the LOCK is released, not when the switch stops
@@ -402,7 +408,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
 
     // Parked on the refresh, with the switch's own lock already handed back.
     expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     // A competing launch takes a NEW lock in that window.
     await clickLaunch()
@@ -411,7 +417,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
       settleRefresh?.()
     })
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     await act(async () => {
       settleLaunch?.({ success: true, launchedCount: 1 })
@@ -455,7 +461,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     })
 
     expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     // The window runs out while the refresh is still pending, and somebody
     // takes the freed lock.
@@ -468,7 +474,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
       settleRefresh?.()
     })
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     await act(async () => {
       settleLaunch?.({ success: true, launchedCount: 1 })
@@ -489,7 +495,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
 
     await clickProfile('Race')
 
-    expect(saveProfileSetMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -517,7 +523,7 @@ describe("the row mirrors main's settle window (#875)", () => {
 
     await clickProfile('Race')
 
-    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
     expect(getProfileRuntimeConfigMock).not.toHaveBeenCalled()
     // Worded as main words its own refusal, with the seconds left.
     expect(notifyMock).toHaveBeenCalledWith('Launch is settling. Try again in 10s.', 'warn')
@@ -559,6 +565,6 @@ describe("the row mirrors main's settle window (#875)", () => {
     })
     await clickProfile('Race')
 
-    expect(saveProfileSetMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
   })
 })

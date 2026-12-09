@@ -59,6 +59,11 @@ export interface ProfileEditorProps {
   // Runs the editor's launch under the row's launch lock, which holds it for
   // main's settle window afterwards (#875). Without one the launch just runs.
   runLaunch?: (launch: () => Promise<LaunchReply>) => Promise<LaunchReply>
+  // What the row's profile switch would be told right now, or null when the
+  // launch lock is free (#875). Asked before a delete, which makes another
+  // profile active and so is a switch too (#843). Without one nothing is
+  // refused here, and main still refuses a delete while this game launches.
+  getLaunchRefusal?: () => string | null
 }
 
 export interface UseProfileEditorResult {
@@ -137,7 +142,8 @@ export function useProfileEditor({
   onCreateProfile,
   onProfileCommitted,
   onLaunchRequest,
-  runLaunch
+  runLaunch,
+  getLaunchRefusal
 }: ProfileEditorProps): UseProfileEditorResult {
   const { notify } = useNotify()
   const {
@@ -633,12 +639,20 @@ export function useProfileEditor({
         )
       }
 
-      await saveProfile(gameKey, {
+      const saved = await saveProfile(gameKey, {
         activeProfileId: updatedProfile.id,
         profiles: profileSet.profiles.map((profile) =>
           profile.id === updatedProfile.id ? updatedProfile : profile
         )
       })
+      // Main refuses a save that makes this profile active again while the game
+      // launches from another one, because it would stop that launch (#843).
+      // Nothing was written, so the editor stays open with its edits, as on the
+      // thrown save below.
+      if (saved?.success === false) {
+        notify(`${normalizedProfileName} was not saved. ${saved.error}`, 'warn')
+        return false
+      }
       await onProfilesChanged()
       resetDirty()
       onProfileCommitted?.()
@@ -686,6 +700,15 @@ export function useProfileEditor({
       return
     }
 
+    // Before the confirmation, so the user is not asked about a delete that is
+    // going to be refused (#843). Asked after the read above, so it is the lock
+    // as it is when the dialog would open.
+    const launchRefusal = getLaunchRefusal?.()
+    if (launchRefusal) {
+      notify(`${activeProfile.name} was not deleted. ${launchRefusal}`, 'warn')
+      return
+    }
+
     setProfileDeleteConfirm({ profileId: activeProfile.id, profileName: activeProfile.name })
   }
 
@@ -707,11 +730,18 @@ export function useProfileEditor({
 
     const nextProfiles = profileSet.profiles.filter((profile) => profile.id !== activeProfile.id)
 
-    await saveProfile(gameKey, {
+    const deleted = await saveProfile(gameKey, {
       activeProfileId: nextProfiles[0].id,
       profiles: nextProfiles
     })
     setProfileDeleteConfirm(null)
+    // Main refuses it while the game launches, which the check before the
+    // confirmation cannot rule out: its lock is renderer state that a reload or
+    // a list remount resets (#843). Nothing was deleted.
+    if (deleted?.success === false) {
+      notify(`${activeProfile.name} was not deleted. ${deleted.error}`, 'warn')
+      return
+    }
     await onProfilesChanged()
     notify('Profile deleted', 'warn', 2500)
     onProfileCommitted?.()

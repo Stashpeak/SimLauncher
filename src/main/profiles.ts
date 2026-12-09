@@ -103,6 +103,24 @@ export function resolveNamedProfile(
 }
 
 /**
+ * Whether this game's stored set still has a profile with this id (#843).
+ *
+ * `resolveNamedProfile` falls back to the first profile for an unknown id, which
+ * suits a launch but not a switch. A switch to a profile deleted after the menu
+ * was drawn would close the outgoing apps and start the first profile's, and the
+ * commit after it would then refuse the missing id: apps moved, profile
+ * unchanged, the half-switch #879 decision 5 rules out. A legacy flat entry has
+ * no named profiles, so there is none to switch to.
+ */
+export function hasStoredNamedProfile(gameKey: string, profileId: string): boolean {
+  const entry = getStoredProfiles()[gameKey]
+  return (
+    isStoredProfileSet(entry) &&
+    entry.profiles.some((profile) => isRecord(profile) && profile.id === profileId)
+  )
+}
+
+/**
  * The utility SLOTS a profile has switched on, whether or not they currently
  * have an executable configured.
  *
