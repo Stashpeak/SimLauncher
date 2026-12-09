@@ -9432,8 +9432,12 @@ test('a launch does not start a second copy of a slot still behind its prompt (#
     const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
     const slot1 = { key: 'customapp1', path: 'C:/Tools/Admin Tool.exe' }
     const slot2 = { key: 'customapp2', path: 'C:/Tools/Admin Tool.exe' }
-    const launch = async (entries: (typeof slot1)[], options?: { profileId: string }) => {
-      const promise = launchProfileApps(sender, 'ac', entries, options)
+    const launch = async (
+      entries: (typeof slot1)[],
+      options?: { profileId: string },
+      gameKey = 'ac'
+    ) => {
+      const promise = launchProfileApps(sender, gameKey, entries, options)
       await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
       const result = await promise
       // Past the post-launch settle window, so the next launch is admitted.
@@ -9455,13 +9459,19 @@ test('a launch does not start a second copy of a slot still behind its prompt (#
     expect(again).toMatchObject({ success: true, launchedCount: 0 })
     expect(again.message).toBe('No apps were started; 1 is waiting for administrator permission.')
 
-    await launch([slot2])
+    // Another game's launch of the same slot and exe is not waiting on that
+    // prompt: ac's Close Apps or profile switch may cancel it at any moment, so
+    // it starts its own.
+    await launch([slot1], undefined, 'acc')
     expect(heldElevatedCallbacks).toHaveLength(2)
+
+    await launch([slot2])
+    expect(heldElevatedCallbacks).toHaveLength(3)
 
     await killLaunchedApps('ac')
     await vi.advanceTimersByTimeAsync(0)
     await launch([slot1])
-    expect(heldElevatedCallbacks).toHaveLength(3)
+    expect(heldElevatedCallbacks).toHaveLength(4)
   } finally {
     vi.useRealTimers()
   }
