@@ -33,6 +33,8 @@ import {
   normalizeLaunchArgs
 } from '../../../shared/launchArgs'
 
+type LaunchReply = Awaited<ReturnType<typeof launchProfile>>
+
 export interface ProfileEditorProps {
   gameKey: string
   activeProfileId: string
@@ -54,8 +56,9 @@ export interface ProfileEditorProps {
   // empty until then, so a scroll that needs the editor's height waits for it.
   onLoaded?: () => void
   onLaunchRequest?: (handleLaunch: () => void) => void
-  onLaunchStart?: () => void
-  onLaunchEnd?: (cooldownMs: number) => void
+  // Runs the editor's launch under the row's launch lock, which holds it for
+  // main's settle window afterwards (#875). Without one the launch just runs.
+  runLaunch?: (launch: () => Promise<LaunchReply>) => Promise<LaunchReply>
 }
 
 export interface UseProfileEditorResult {
@@ -134,8 +137,7 @@ export function useProfileEditor({
   onCreateProfile,
   onProfileCommitted,
   onLaunchRequest,
-  onLaunchStart,
-  onLaunchEnd
+  runLaunch
 }: ProfileEditorProps): UseProfileEditorResult {
   const { notify } = useNotify()
   const {
@@ -513,11 +515,9 @@ export function useProfileEditor({
     setShowLaunchConfirm(false)
     onProfileCommitted?.()
     onClose()
-    onLaunchStart?.()
-    let cooldownMs = 0
     try {
-      const result = await launchProfile(gameKey)
-      cooldownMs = result.launchedCount === 0 ? 0 : 10000
+      const launch = () => launchProfile(gameKey)
+      const result = await (runLaunch ? runLaunch(launch) : launch())
 
       // A kill (Close Apps) mid-sequence stopped the loop before it spawned
       // everything (#670) — neither a success nor a failure, so it gets its
@@ -568,17 +568,14 @@ export function useProfileEditor({
     } catch (err) {
       notify('Failed to launch profile', 'error')
       console.error(err)
-    } finally {
-      onLaunchEnd?.(cooldownMs)
     }
   }, [
     appNames,
     gameKey,
     notify,
     onClose,
-    onLaunchEnd,
-    onLaunchStart,
     onProfileCommitted,
+    runLaunch,
     setShowLaunchConfirm,
     utilities
   ])

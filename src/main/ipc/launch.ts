@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 
 import {
   buildActiveProfileLaunchEntries,
@@ -8,6 +8,7 @@ import {
 import {
   type KillResult,
   getLaunchSettleRefusal,
+  getLaunchSettleRemainingMs,
   getRunningApps,
   hasOtherActiveLaunchControllers,
   isAnyLaunchActive,
@@ -62,8 +63,31 @@ export function validateProfileIds(
   return undefined
 }
 
+/**
+ * Registers a launch-family handler whose reply carries main's post-launch
+ * settle window as it stands once the handler is done, so the renderer's launch
+ * lock mirrors it (#875).
+ *
+ * The renderer used to keep a 10 s copy of its own, started only when
+ * `launchedCount` was not zero, while main arms the window on any attempted
+ * start, failed spawns included. After a launch in which every app failed, main
+ * refused for ten seconds while the UI offered everything. Refusals carry it
+ * too, so a renderer that was idle while main settled learns the window from
+ * the refusal itself. Omitted when no window runs.
+ */
+function handleWithSettleWindow<Args extends unknown[], Result extends object>(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: Args) => Promise<Result>
+): void {
+  ipcMain.handle(channel, async (event, ...args) => {
+    const result = await handler(event, ...(args as Args))
+    const settleRemainingMs = getLaunchSettleRemainingMs()
+    return settleRemainingMs > 0 ? { ...result, settleRemainingMs } : result
+  })
+}
+
 export function registerLaunchHandlers(): void {
-  ipcMain.handle('launch-profile', async (event, gameKey: string) => {
+  handleWithSettleWindow('launch-profile', async (event, gameKey: string) => {
     const validationError = validateGameKey(gameKey)
     if (validationError) {
       return validationError
@@ -81,7 +105,7 @@ export function registerLaunchHandlers(): void {
   // relaunch-missing-profile: re-launches only the subset of profile apps that
   // are not currently running. Useful after a crash or manual close of a single
   // companion app without wanting to restart the entire profile.
-  ipcMain.handle('relaunch-missing-profile', async (event, gameKey: string) => {
+  handleWithSettleWindow('relaunch-missing-profile', async (event, gameKey: string) => {
     const validationError = validateGameKey(gameKey)
     if (validationError) {
       return validationError
@@ -213,7 +237,7 @@ export function registerLaunchHandlers(): void {
     }
   )
 
-  ipcMain.handle(
+  handleWithSettleWindow(
     'switch-profile-apps',
     async (event, gameKey: string, fromProfileId: string, toProfileId: string) => {
       const validationError = validateGameKey(gameKey)

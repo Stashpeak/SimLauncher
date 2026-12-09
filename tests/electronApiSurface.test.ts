@@ -32,7 +32,11 @@ test('every invoked IPC channel has a main-process handler and no stale handler 
   )
   const source = sourceFiles.map(read).join('\n')
   const invokedChannels = new Set(matches(source, /ipcRenderer\.invoke\(\s*'([^']+)'/g))
-  const handledChannels = new Set(matches(source, /ipcMain\.handle\(\s*'([^']+)'/g))
+  // The launch-family handlers register through `handleWithSettleWindow`, which
+  // calls `ipcMain.handle` and puts main's settle window on the reply (#875).
+  const handledChannels = new Set(
+    matches(source, /(?:ipcMain\.handle|handleWithSettleWindow)\(\s*'([^']+)'/g)
+  )
 
   assert.deepEqual(
     [...invokedChannels].filter((channel) => !handledChannels.has(channel)).sort(),

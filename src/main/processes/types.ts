@@ -71,9 +71,10 @@ export interface LaunchResult {
   error?: string
   /**
    * Launches this sequence started or handed off. Counts an elevated handoff
-   * whose consent prompt went unanswered inside the grace window, because the
-   * cooldown this drives has to cover a late approval; `message` gives that
-   * handoff its own clause instead of counting it as started (#897).
+   * whose consent prompt went unanswered inside the grace window; `message`
+   * gives that handoff its own clause instead of counting it as started (#897).
+   * The renderer's launch lock no longer reads it: it follows
+   * `settleRemainingMs`, which main arms on any attempted start (#875).
    */
   launchedCount?: number
   /**
@@ -99,6 +100,12 @@ export interface LaunchResult {
    * renderer should show a neutral "cancelled" toast, not an error toast.
    */
   cancelled?: boolean
+  /**
+   * How long main's post-launch settle window still runs, in ms, when the reply
+   * was built; absent when none runs. Set by the launch IPC handlers, not by
+   * `launchProfileApps`, and mirrored by the renderer's launch lock (#875).
+   */
+  settleRemainingMs?: number
 }
 
 export interface KillResult {

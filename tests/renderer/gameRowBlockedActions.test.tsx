@@ -2,14 +2,15 @@
  * Regression test for #830 (ux: the blocked Relaunch missing apps button still
  * advertises itself on hover).
  *
- * While a launch is in flight, or in its 10s post-launch cooldown, the relaunch
- * and primary buttons do nothing. They used to keep naming their action anyway:
- * "Relaunch missing apps" / "Launch <game>: <profile> profile", with no hint
- * that it was unavailable or that it was temporary.
+ * While a launch is in flight, or in main's settle window after it, the
+ * relaunch and primary buttons do nothing. They used to keep naming their
+ * action anyway: "Relaunch missing apps" / "Launch <game>: <profile> profile",
+ * with no hint that it was unavailable or that it was temporary.
  *
- * `isLaunchBlocked` is GLOBAL (`launchingGameKey !== null` in GameList), so it
- * is true for every row while any one game launches. The reason therefore has
- * two forms and both are pinned below, because the copy is the whole fix.
+ * The launch lock is GLOBAL, so it blocks every row while any one game launches
+ * or settles. The reason therefore depends on whose launch it is and on which
+ * phase it is in, and every form is pinned below, because the copy is the whole
+ * fix. The settle window used to say "Launching, please wait" too (#875).
  *
  * Also pinned: the buttons carry `aria-disabled` and NOT `disabled`. That is
  * not a style preference. A `disabled` button leaves the tab order and is
@@ -101,6 +102,13 @@ import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { GameRowActions } from '../../src/renderer/src/components/game-list/GameRowActions'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
+import type { RowLaunchState } from '../../src/renderer/src/hooks/useLaunchBlock'
+import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
+
+const OWN_LAUNCHING: RowLaunchState = { phase: 'launching', isOwnGame: true, settleUntil: null }
+const OTHER_LAUNCHING: RowLaunchState = { phase: 'launching', isOwnGame: false, settleUntil: null }
+const OWN_SETTLING: RowLaunchState = { phase: 'settling', isOwnGame: true, settleUntil: 1 }
+const OTHER_SETTLING: RowLaunchState = { phase: 'settling', isOwnGame: false, settleUntil: 1 }
 
 const GAME: Game = { key: 'ac', name: 'Assetto Corsa', icon: 'assets/ac.png' }
 
@@ -130,7 +138,7 @@ let root: Root | null = null
 // `canRelaunch` is `isRunning && relaunchControlsEnabled`, so the relaunch
 // button only exists with the game running. That is also the only state in
 // which the bug is reachable.
-async function renderRow(state: { isLaunching: boolean; isLaunchBlocked: boolean }): Promise<void> {
+async function renderRow(launchState: RowLaunchState): Promise<void> {
   container = document.createElement('div')
   document.body.appendChild(container)
   await act(async () => {
@@ -144,10 +152,8 @@ async function renderRow(state: { isLaunching: boolean; isLaunchBlocked: boolean
           isGameRunning={true}
           runningAppIcons={[]}
           isDimmed={false}
-          isLaunching={state.isLaunching}
-          isLaunchBlocked={state.isLaunchBlocked}
-          onLaunchStart={vi.fn()}
-          onLaunchEnd={vi.fn()}
+          launchState={launchState}
+          launchLock={PASS_THROUGH_LAUNCH_LOCK}
           onRunningStateRefresh={vi.fn().mockResolvedValue(undefined)}
           onToggleEditor={vi.fn()}
           onCloseEditor={vi.fn()}
@@ -159,7 +165,7 @@ async function renderRow(state: { isLaunching: boolean; isLaunchBlocked: boolean
 }
 
 async function renderActions(state: {
-  isLaunchBlocked: boolean
+  launchState: RowLaunchState
   onPrimary: () => void
   onRelaunchMissing: () => void
 }): Promise<void> {
@@ -170,8 +176,7 @@ async function renderActions(state: {
     root.render(
       <GameRowActions
         isActive={false}
-        isLaunching={false}
-        isLaunchBlocked={state.isLaunchBlocked}
+        launchState={state.launchState}
         canKill={false}
         canRelaunch={true}
         onPrimary={state.onPrimary}
@@ -213,7 +218,7 @@ afterEach(() => {
 
 describe('blocked action buttons (#830)', () => {
   test('this game launching: both buttons say so instead of naming their action', async () => {
-    await renderRow({ isLaunching: true, isLaunchBlocked: true })
+    await renderRow(OWN_LAUNCHING)
 
     expect(relaunchButton().getAttribute('aria-label')).toBe(
       'Relaunch missing apps for Assetto Corsa. Launching, please wait'
@@ -221,11 +226,34 @@ describe('blocked action buttons (#830)', () => {
     expect(primaryButton().getAttribute('aria-label')).toBe('Launching Assetto Corsa')
   })
 
+  // The sequence is over and main's settle window runs. "Launching" here was
+  // not true (#875); the spinner stays, because the row is still busy.
+  test('this game settling: both buttons say it is settling, not launching', async () => {
+    await renderRow(OWN_SETTLING)
+
+    expect(relaunchButton().getAttribute('aria-label')).toBe(
+      'Relaunch missing apps for Assetto Corsa. Settling after launch, please wait'
+    )
+    expect(primaryButton().getAttribute('aria-label')).toBe(
+      'Launch Assetto Corsa: Default profile. Settling after launch, please wait'
+    )
+    expect(primaryButton().getAttribute('aria-busy')).toBe('true')
+  })
+
+  test('another game settling: the reason names the other launch', async () => {
+    await renderRow(OTHER_SETTLING)
+
+    expect(relaunchButton().getAttribute('aria-label')).toBe(
+      'Relaunch missing apps for Assetto Corsa. Another launch is settling, please wait'
+    )
+    expect(primaryButton().getAttribute('aria-busy')).toBeNull()
+  })
+
   // The case the report came from is more likely this one: the block outlives
   // the sequence by the 10s cooldown, and it applies to every OTHER row too,
   // where "Launching" would be a lie about which game is busy.
   test('another game launching: the reason names the other launch', async () => {
-    await renderRow({ isLaunching: false, isLaunchBlocked: true })
+    await renderRow(OTHER_LAUNCHING)
 
     expect(relaunchButton().getAttribute('aria-label')).toBe(
       'Relaunch missing apps for Assetto Corsa. Another launch is in progress'
@@ -236,7 +264,7 @@ describe('blocked action buttons (#830)', () => {
   })
 
   test('not blocked: both buttons name their action, with no disabled state', async () => {
-    await renderRow({ isLaunching: false, isLaunchBlocked: false })
+    await renderRow(IDLE_LAUNCH_STATE)
 
     expect(relaunchButton().getAttribute('aria-label')).toBe(
       'Relaunch missing apps for Assetto Corsa'
@@ -247,7 +275,7 @@ describe('blocked action buttons (#830)', () => {
   })
 
   test('blocked buttons stay in the tab order and announce as disabled', async () => {
-    await renderRow({ isLaunching: false, isLaunchBlocked: true })
+    await renderRow(OTHER_LAUNCHING)
 
     for (const button of [relaunchButton(), primaryButton()]) {
       expect(button.getAttribute('aria-disabled')).toBe('true')
@@ -259,15 +287,15 @@ describe('blocked action buttons (#830)', () => {
   })
 
   // Rendered directly rather than through GameRow, and that is the whole point
-  // of the test. GameRow's own handlers already return early on isLaunchBlocked
-  // (`GameRow.tsx:391` and `:494`), so a GameRow-level click assertion passes
+  // of the test. GameRow's own handlers already return early while the lock is
+  // held (`handleLaunch`, `handleRelaunchMissing`), so a GameRow-level click assertion passes
   // whether or not these buttons guard anything: it was green with the guard
   // deleted. Dropping `disabled` moved this from the DOM's responsibility to the
   // component's, so it has to be pinned where the component answers for it.
   test('a blocked button does not invoke its own handler', async () => {
     const onPrimary = vi.fn()
     const onRelaunchMissing = vi.fn()
-    await renderActions({ isLaunchBlocked: true, onPrimary, onRelaunchMissing })
+    await renderActions({ launchState: OTHER_LAUNCHING, onPrimary, onRelaunchMissing })
 
     await act(async () => {
       relaunchButton().click()
@@ -282,7 +310,7 @@ describe('blocked action buttons (#830)', () => {
   test('an unblocked button still invokes its handler', async () => {
     const onPrimary = vi.fn()
     const onRelaunchMissing = vi.fn()
-    await renderActions({ isLaunchBlocked: false, onPrimary, onRelaunchMissing })
+    await renderActions({ launchState: IDLE_LAUNCH_STATE, onPrimary, onRelaunchMissing })
 
     await act(async () => {
       relaunchButton().click()

@@ -127,6 +127,7 @@ vi.mock('../../src/main/processes', async () => {
     isAnyLaunchActive: () => false,
     // No settle window either; ipcLaunch.test.ts covers the refusal (#875).
     getLaunchSettleRefusal: () => undefined,
+    getLaunchSettleRemainingMs: () => 0,
     hasOtherActiveLaunchControllers: state.hasOtherActiveLaunchControllers
   }
 })

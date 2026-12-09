@@ -179,6 +179,12 @@ export interface LaunchResult {
    * and `skipped`.
    */
   strandedConsentPrompts?: number
+  /**
+   * How long main's post-launch settle window still runs, in ms, when the reply
+   * was built; absent when none runs. Set by the launch IPC handlers, not by
+   * `launchProfileApps`, and mirrored by the renderer's launch lock (#875).
+   */
+  settleRemainingMs?: number
 }
 
 export interface KillResult {
