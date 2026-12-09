@@ -24,10 +24,8 @@
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { act, useCallback, useState } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 
 const notifyMock = vi.fn()
 const launchProfileMock = vi.fn()
@@ -113,6 +111,7 @@ beforeAll(() => {
 })
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
+import { useLaunchBlock } from '../../src/renderer/src/hooks/useLaunchBlock'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
 
@@ -121,33 +120,24 @@ const LAUNCH_LABEL = 'Launch Assetto Corsa: Default profile'
 
 let container: HTMLDivElement
 let root: Root | null = null
-// Set by the harness whenever a non-zero cooldown starts; calling it is the
-// test's stand-in for the cooldown timer firing.
-let expireCooldown: (() => void) | undefined
+
+// What main puts on a reply when its settle window runs (#875). A reply without
+// it releases the lock at once, which is what main says when nothing started.
+const SETTLE_MS = 10000
 
 /**
- * Stands in for GameList's `useLaunchBlock`: the lock goes true synchronously
- * when a launch starts, and a non-zero cooldown HOLDS it after the launch ends.
+ * GameList's own wiring, with the REAL `useLaunchBlock`, so the lock these
+ * tests race against is the one the app uses.
  *
- * That cooldown is not a detail. An earlier version of this harness cleared the
- * lock the moment a launch ended, which quietly made a whole class of case
- * untestable: a confirmed running switch takes the lock itself and then holds it
- * through the cooldown, so the row's own guard can be looking at its own lock.
- * With the cooldown modelled away the tests agreed with the code and both were
- * wrong (Codex P1 on #864).
+ * It used to be a stand-in, and the stand-in is where the bugs hid. An earlier
+ * version cleared the lock the moment a launch ended, which made a whole class
+ * of case untestable: a confirmed running switch takes the lock itself and then
+ * holds it through the settle window, so the row's own guard can be looking at
+ * its own lock. With the window modelled away the tests agreed with the code
+ * and both were wrong (Codex P1 on #864).
  */
 function Harness({ isRunning = false }: { isRunning?: boolean }) {
-  const [launching, setLaunching] = useState(false)
-  const onLaunchStart = useCallback(() => setLaunching(true), [])
-  const onLaunchEnd = useCallback((_key: string, cooldownMs?: number) => {
-    if (cooldownMs && cooldownMs > 0) {
-      // Held, and released later, exactly as `useLaunchBlock` does. Modelling
-      // the cooldown as "held forever" is what hid the expiry case.
-      expireCooldown = () => setLaunching(false)
-      return
-    }
-    setLaunching(false)
-  }, [])
+  const { getRowLaunchState, launchLock } = useLaunchBlock()
 
   return (
     <AppDirtyProvider>
@@ -163,10 +153,8 @@ function Harness({ isRunning = false }: { isRunning?: boolean }) {
         hasClosableApps={false}
         gamePathMissing={false}
         isDimmed={false}
-        isLaunching={launching}
-        isLaunchBlocked={launching}
-        onLaunchStart={onLaunchStart}
-        onLaunchEnd={onLaunchEnd}
+        launchState={getRowLaunchState(GAME.key)}
+        launchLock={launchLock}
         onRunningStateRefresh={onRunningStateRefreshMock}
         onToggleEditor={vi.fn()}
         onCloseEditor={vi.fn()}
@@ -209,9 +197,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   saveProfileSetMock.mockResolvedValue(undefined)
   getProfileRuntimeConfigMock.mockResolvedValue(PROFILE_SET)
-  switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 1 })
+  switchProfileAppsMock.mockResolvedValue({
+    success: true,
+    launchedCount: 1,
+    settleRemainingMs: SETTLE_MS
+  })
   onRunningStateRefreshMock.mockResolvedValue(undefined)
-  expireCooldown = undefined
 })
 
 afterEach(async () => {
@@ -220,6 +211,7 @@ afterEach(async () => {
   })
   root = null
   container.remove()
+  vi.useRealTimers()
 })
 
 describe('a profile switch cannot reach the store while a launch is in flight (#843)', () => {
@@ -240,7 +232,11 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     await clickProfile('Race')
 
     expect(saveProfileSetMock).not.toHaveBeenCalled()
-    expect(notifyMock).toHaveBeenCalledWith('Launch is settling. Try again shortly.', 'warn')
+    // The refusal says what is true: the launch is still running (#875).
+    expect(notifyMock).toHaveBeenCalledWith(
+      'Assetto Corsa is still launching. Try again when it finishes.',
+      'warn'
+    )
 
     // Refused at the FIRST gate, before the profile read. The later gate would
     // catch this one too, so without this line the early bail is unpinned and
@@ -340,14 +336,13 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   })
 
   // The guard must not fire on the lock this switch took itself. A confirmed
-  // running switch calls `onLaunchStart`, then holds the lock through the
-  // post-launch cooldown, so rejecting any active lock would move the apps and
-  // never save the profile: a half-switch on the ordinary path rather than the
-  // rare one (Codex P1 on #864). This case also needs the guard least, since
-  // running `switchProfileApps` means main's own guard already ran.
+  // running switch takes the lock, then holds it through main's settle window,
+  // so rejecting any active lock would move the apps and never save the
+  // profile: a half-switch on the ordinary path rather than the rare one (Codex
+  // P1 on #864). This case also needs the guard least, since running
+  // `switchProfileApps` means main's own guard already ran.
   test('a confirmed running switch still saves, despite holding its own lock (#864)', async () => {
     getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
-    switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 1 })
 
     await mountRow(true)
 
@@ -369,12 +364,12 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   })
 
   // Ownership has to end when the LOCK is released, not when the switch stops
-  // running. A switch that started nothing gets a zero cooldown, so the lock is
-  // free again while `onRunningStateRefresh` is still awaited and the Launch
-  // button is live. A launch begun in there owns a brand new lock, and treating
-  // it as the switch's own would skip the guard and abort it (Codex P2 on
-  // #864). The previous ownership test could not see this: it returned
-  // `launchedCount: 1`, which keeps the original lock held.
+  // running. A switch for which main reports no settle window releases the lock
+  // at once, so it is free again while `onRunningStateRefresh` is still awaited
+  // and the Launch button is live. A launch begun in there owns a brand new
+  // lock, and treating it as the switch's own would skip the guard and abort it
+  // (Codex P2 on #864). The previous ownership test could not see this: its
+  // switch kept the original lock held.
   test('a switch that started nothing stops claiming the lock it released (#864)', async () => {
     getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 0 })
     // Success, but nothing started: this is what releases the lock early.
@@ -423,16 +418,16 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     })
   })
 
-  // The other half of the same mistake. With a NON-zero cooldown the lock is
-  // genuinely still the switch's, right up until the cooldown runs out. If that
-  // happens while `onRunningStateRefresh` is still pending, the next launch
-  // takes a fresh lock and a boolean set once goes on claiming it (Codex P2 on
-  // #864, second time). Ownership has to expire with the lock, not with the
-  // switch.
-  test('ownership expires with the cooldown, not with the switch (#864)', async () => {
+  // The other half of the same mistake. While main's settle window runs the
+  // lock is genuinely still the switch's, right up until the window runs out.
+  // If that happens while `onRunningStateRefresh` is still pending, the next
+  // launch takes a fresh lock and a boolean set once goes on claiming it (Codex
+  // P2 on #864, second time). Ownership has to expire with the lock, not with
+  // the switch.
+  test('ownership expires with the settle window, not with the switch (#864)', async () => {
+    // Only the settle timer is faked: every await below is a promise.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
-    // Started something, so the switch holds the lock through a real cooldown.
-    switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 1 })
 
     let settleRefresh: (() => void) | undefined
     onRunningStateRefreshMock.mockImplementation(
@@ -462,10 +457,10 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
     expect(saveProfileSetMock).not.toHaveBeenCalled()
 
-    // The cooldown runs out while the refresh is still pending, and somebody
+    // The window runs out while the refresh is still pending, and somebody
     // takes the freed lock.
     await act(async () => {
-      expireCooldown?.()
+      vi.advanceTimersByTime(SETTLE_MS)
     })
     await clickLaunch()
 
@@ -483,12 +478,9 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   // The half that stops "refuse everything" from passing. Without it, deleting
   // the switch entirely would go green.
   //
-  // Uses a launch that STARTED nothing, because that is the real path on which
-  // the lock clears immediately: GameRow passes `launchedCount === 0 ? 0 :
-  // POST_LAUNCH_BLOCK_MS`, so only this shape releases without waiting out the
-  // cooldown. Asserting liveness after a launch that did start something would
-  // require waiting the block out, which is `useLaunchBlock`'s own contract and
-  // is covered there.
+  // Uses a launch for which main reports no settle window, because that is the
+  // real path on which the lock clears immediately. Liveness after a window is
+  // `useLaunchBlock`'s own contract and is covered there.
   test('the same switch goes through once the lock has cleared', async () => {
     launchProfileMock.mockResolvedValue({ success: true, launchedCount: 0 })
 
@@ -502,37 +494,71 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
 })
 
 /**
- * A structural assertion, deliberately, because the behaviour it protects
- * cannot be reached from a test in this environment.
- *
- * The hazard is a scheduling race: a passive effect is scheduled and may run
- * after paint, while the switch continuation resumes on a microtask the moment
- * its IPC settles. Lose that race and the continuation reads the lock from
- * before the launch existed, which is the bug this whole file is about
- * (CodeRabbit on #864).
- *
- * `act` flushes effects, so every behavioural test above commits the mirror
- * before any continuation can resume. That is exactly why they all stayed green
- * with the passive version, and why writing another one here would assert
- * nothing. Pinning the shape is the honest option: it is the same approach
- * `tests/main/guardedStart.test.ts` takes for its own timing invariant.
+ * #875: the renderer's copy of the settle window disagreed with main's. Main
+ * arms the window after any attempted start, failed spawns included, while the
+ * row armed its copy only when `launchedCount` was not zero. After a launch in
+ * which every app failed, main refused for ten seconds while the row offered
+ * everything, and a switch on a running row closed the leaving apps before
+ * main refused to start the new ones. The row now holds the lock for exactly
+ * the window main reports on the reply.
  */
-test('the launch-lock mirror is committed synchronously (#864)', () => {
-  const source = readFileSync(
-    join(process.cwd(), 'src/renderer/src/components/game-list/GameRow.tsx'),
-    'utf8'
-  )
-  // Located by walking back from the assignment to whichever effect encloses
-  // it, rather than by matching the effect's exact body. The body has already
-  // grown once (it counts lock releases now), and a shape-matching regex that
-  // silently stops matching is a test that quietly stops testing.
-  const assignment = source.indexOf('isLaunchBlockedRef.current = isLaunchBlocked')
-  expect(assignment).toBeGreaterThan(-1)
+describe("the row mirrors main's settle window (#875)", () => {
+  test("a launch in which every app failed still holds the lock for main's window", async () => {
+    launchProfileMock.mockResolvedValue({
+      success: false,
+      error: 'Failed to launch AssettoCorsa.exe: spawn EACCES',
+      launchedCount: 0,
+      failedCount: 1,
+      settleRemainingMs: SETTLE_MS
+    })
 
-  const enclosingEffect = source
-    .slice(0, assignment)
-    .match(/(useEffect|useLayoutEffect)\(\(\) => \{(?![\s\S]*?\}, \[[\s\S]*?\}, \[)/g)
+    await mountRow()
+    await clickLaunch()
 
-  expect(enclosingEffect).not.toBeNull()
-  expect(enclosingEffect?.[enclosingEffect.length - 1]).toContain('useLayoutEffect')
+    await clickProfile('Race')
+
+    expect(saveProfileSetMock).not.toHaveBeenCalled()
+    expect(getProfileRuntimeConfigMock).not.toHaveBeenCalled()
+    // Worded as main words its own refusal, with the seconds left.
+    expect(notifyMock).toHaveBeenCalledWith('Launch is settling. Try again in 10s.', 'warn')
+  })
+
+  test('a second Launch is still refused while the window runs', async () => {
+    launchProfileMock.mockResolvedValue({
+      success: true,
+      launchedCount: 1,
+      settleRemainingMs: SETTLE_MS
+    })
+
+    await mountRow()
+    await clickLaunch()
+    expect(launchProfileMock).toHaveBeenCalledTimes(1)
+
+    const blocked = container.querySelector<HTMLButtonElement>('button.launcher-play-btn')
+    expect(blocked?.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => {
+      blocked!.click()
+    })
+
+    expect(launchProfileMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('the lock is released when the window main reported runs out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    launchProfileMock.mockResolvedValue({
+      success: true,
+      launchedCount: 1,
+      settleRemainingMs: SETTLE_MS
+    })
+
+    await mountRow()
+    await clickLaunch()
+
+    await act(async () => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    await clickProfile('Race')
+
+    expect(saveProfileSetMock).toHaveBeenCalledTimes(1)
+  })
 })

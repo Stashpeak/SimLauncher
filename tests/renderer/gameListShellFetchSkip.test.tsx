@@ -42,9 +42,8 @@ vi.mock('../../src/renderer/src/hooks/useRunningApps', () => ({
 
 vi.mock('../../src/renderer/src/hooks/useLaunchBlock', () => ({
   useLaunchBlock: () => ({
-    launchingGameKey: null,
-    handleLaunchStart: vi.fn(),
-    handleLaunchEnd: vi.fn()
+    getRowLaunchState: () => ({ phase: 'idle', isOwnGame: false, settleUntil: null }),
+    launchLock: { run: vi.fn(), read: vi.fn() }
   })
 }))
 

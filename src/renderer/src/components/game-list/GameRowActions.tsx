@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react'
 
 import { GameRowProfileMenu, type GameRowProfileMenuProps } from './GameRowProfileMenu'
+import type { RowLaunchState } from '../../hooks/useLaunchBlock'
 import { RefreshIcon, KillIcon, PlayMarkIcon, SettingsIcon } from '../icons'
 import { Tooltip } from '../Tooltip'
 
 export interface GameRowActionsProps {
   isActive: boolean
-  isLaunching: boolean
-  isLaunchBlocked: boolean
+  launchState: RowLaunchState
   canKill: boolean
   // Ambient closable state: this profile's companions are running but none of
   // them is in the strip (#673). Renders a SECONDARY control and must never
@@ -29,8 +29,7 @@ export interface GameRowActionsProps {
 
 export function GameRowActions({
   isActive,
-  isLaunching,
-  isLaunchBlocked,
+  launchState,
   canKill,
   canCloseLeftovers,
   canRelaunch,
@@ -57,13 +56,25 @@ export function GameRowActions({
   // WHY a colon separator: no em dashes in public-facing copy, and profile
   // names often contain hyphens, so a dash-style separator would get lost.
   const launchTarget = `${gameName}: ${activeProfileName} profile`
-  // While a launch is in flight, or in its post-launch cooldown, these buttons
-  // do nothing — so their tooltip and accessible name have to say why instead of
-  // naming an action that cannot run (#830). `isLaunchBlocked` is global (any
-  // game launching blocks every row), so the reason depends on whose launch it
-  // is; `isLaunching` is this row's. Deliberately not two sentences: the tooltip
-  // is 350ms of hover, and "please wait" is the part that says it is temporary.
-  const blockedReason = isLaunching ? 'Launching, please wait' : 'Another launch is in progress'
+  // While a launch is in flight, or in main's settle window after it, these
+  // buttons do nothing — so their tooltip and accessible name have to say why
+  // instead of naming an action that cannot run (#830). The lock is global (any
+  // game's launch blocks every row), so the reason depends on whose launch it
+  // is and on which of the two phases it is in: "Launching" during the settle
+  // window was not true (#875). Deliberately not two sentences: the tooltip is
+  // 350ms of hover, and "please wait" is the part that says it is temporary.
+  const isLaunchBlocked = launchState.phase !== 'idle'
+  // The spinner covers this row's whole lock, settle window included, as it
+  // always has; only the words distinguish the two phases.
+  const isLaunching = isLaunchBlocked && launchState.isOwnGame
+  const isSettling = launchState.phase === 'settling'
+  const blockedReason = isSettling
+    ? launchState.isOwnGame
+      ? 'Settling after launch, please wait'
+      : 'Another launch is settling, please wait'
+    : isLaunching
+      ? 'Launching, please wait'
+      : 'Another launch is in progress'
   const isPrimaryBlocked = isLaunchBlocked && !canKill
   const primaryTitle = canKill
     ? 'Close Apps'
@@ -160,7 +171,7 @@ export function GameRowActions({
             aria-label={
               canKill
                 ? `Close companion apps for ${gameName}`
-                : isLaunching
+                : isLaunching && !isSettling
                   ? `Launching ${gameName}`
                   : isPrimaryBlocked
                     ? `Launch ${launchTarget}. ${blockedReason}`

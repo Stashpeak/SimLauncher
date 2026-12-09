@@ -145,6 +145,7 @@ beforeAll(() => {
 })
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
+import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
 import { StickySaveBar } from '../../src/renderer/src/components/StickySaveBar'
 import { AppDirtyProvider, useAppDirty } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
@@ -192,10 +193,8 @@ function Harness({ settings }: { settings: SettingsScope }): ReactNode {
         isGameRunning={false}
         runningAppIcons={[]}
         isDimmed={false}
-        isLaunching={false}
-        isLaunchBlocked={false}
-        onLaunchStart={vi.fn()}
-        onLaunchEnd={vi.fn()}
+        launchState={IDLE_LAUNCH_STATE}
+        launchLock={PASS_THROUGH_LAUNCH_LOCK}
         onRunningStateRefresh={vi.fn().mockResolvedValue(undefined)}
         onToggleEditor={() => setIsActive((current) => !current)}
         onCloseEditor={() => setIsActive(false)}

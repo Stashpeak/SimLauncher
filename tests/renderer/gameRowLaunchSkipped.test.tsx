@@ -91,6 +91,7 @@ beforeAll(() => {
 })
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
+import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
 
@@ -113,10 +114,8 @@ async function renderRow(): Promise<void> {
           isGameRunning={false}
           runningAppIcons={[]}
           isDimmed={false}
-          isLaunching={false}
-          isLaunchBlocked={false}
-          onLaunchStart={vi.fn()}
-          onLaunchEnd={vi.fn()}
+          launchState={IDLE_LAUNCH_STATE}
+          launchLock={PASS_THROUGH_LAUNCH_LOCK}
           onRunningStateRefresh={vi.fn().mockResolvedValue(undefined)}
           onToggleEditor={vi.fn()}
           onCloseEditor={vi.fn()}

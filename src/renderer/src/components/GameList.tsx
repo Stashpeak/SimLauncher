@@ -57,35 +57,30 @@ export function GameList({
   const { runningApps, runningStatus, closableGameKeys, refreshRunningState } =
     useRunningApps(configuredGames)
   const { missingGamePathKeys, refreshMissingGamePaths } = useMissingGamePaths()
-  // Announce "X is now running" once a launch cooldown settles — but only if the
-  // game EXECUTABLE itself is detected running by then. The cooldown also runs on
-  // partial failures (a companion app started while the game exe failed), and
+  // Announce "X is now running" once a launch's settle window lapses — but only
+  // if the game EXECUTABLE itself is detected running by then. The window also
+  // runs after failed starts, because main arms it on any attempt (#875), and
   // runningStatus[key] is an aggregate that's true for any app under the key
   // (companions included), so it would still fire there after the user already
   // heard the assertive error. Ask whether an entry with the game role is up
   // instead (the same game-vs-companion split the running strip uses), so a
   // failed game launch stays silent. useLaunchBlock always invokes the latest
-  // callback, so this reads the freshest snapshot (the 10s cooldown is the window
-  // for process detection to catch up). Name comes from the static GAMES config
+  // callback, so this reads the freshest snapshot (main's 10s window is the time
+  // process detection gets to catch up). Name comes from the static GAMES config
   // so the timer closure can't go stale.
-  const { launchingGameKey, handleLaunchStart, handleLaunchEnd } = useLaunchBlock({
+  const { getRowLaunchState, launchLock } = useLaunchBlock({
     onLaunchSettled: (gameKey) => {
       if (!isGameExeRunning(runningApps, gameKey)) return
       const name = GAMES.find((game) => game.key === gameKey)?.name
       if (name) announce(`${name} is now running`)
-    }
-  })
-  // A launch attempt is the one moment the user is already being told a path is
-  // broken, via the skipped-entries toast, so the badge has to agree with that
-  // toast right then rather than at the next window focus. It also catches the
-  // repair: a launch that finally works clears a badge left from before (#794).
-  const handleLaunchEndAndRecheckPaths = useCallback(
-    (gameKey: string, cooldownMs?: number, options?: { primaryLaunch?: boolean }) => {
-      handleLaunchEnd(gameKey, cooldownMs, options)
-      void refreshMissingGamePaths()
     },
-    [handleLaunchEnd, refreshMissingGamePaths]
-  )
+    // A launch attempt is the one moment the user is already being told a path
+    // is broken, via the skipped-entries toast, so the badge has to agree with
+    // that toast right then rather than at the next window focus. It also
+    // catches the repair: a launch that finally works clears a badge left from
+    // before (#794).
+    onLaunchEnd: () => void refreshMissingGamePaths()
+  })
   const { gameIcons } = useGamesSettings()
   const { appPaths: utilityAppPaths, utilityIcons } = useAppsSettings()
 
@@ -329,10 +324,8 @@ export function GameList({
               hasClosableApps={closableGameKeys.has(game.key)}
               gamePathMissing={missingGamePathKeys.has(game.key)}
               isDimmed={hasActiveTitle && !runningStatus[game.key]}
-              isLaunching={launchingGameKey === game.key}
-              isLaunchBlocked={launchingGameKey !== null}
-              onLaunchStart={handleLaunchStart}
-              onLaunchEnd={handleLaunchEndAndRecheckPaths}
+              launchState={getRowLaunchState(game.key)}
+              launchLock={launchLock}
               onRunningStateRefresh={refreshRunningState}
               onToggleEditor={() =>
                 setActiveEditorKey((current) => (current === game.key ? null : game.key))

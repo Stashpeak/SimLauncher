@@ -28,6 +28,7 @@ beforeAll(() => {
 })
 
 import { GameRowActions } from '../../src/renderer/src/components/game-list/GameRowActions'
+import { IDLE_LAUNCH_STATE } from './launchLockFixtures'
 
 const activeProfileSet = {
   activeProfileId: 'default',
@@ -71,8 +72,7 @@ async function renderActions(state: {
     root.render(
       <GameRowActions
         isActive={false}
-        isLaunching={false}
-        isLaunchBlocked={false}
+        launchState={IDLE_LAUNCH_STATE}
         canKill={state.canKill}
         canCloseLeftovers={state.canCloseLeftovers}
         canRelaunch={state.canRelaunch ?? false}

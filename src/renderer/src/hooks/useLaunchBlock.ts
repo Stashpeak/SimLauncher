@@ -1,107 +1,219 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatLaunchSettleRefusal } from '../../../shared/launchSettle'
+
+/**
+ * Where the launch lock stands. It is global rather than per game, because main
+ * refuses every launch while any sequence runs and while its settle window
+ * runs, so either one blocks every row.
+ *
+ * - `launching`: a launch-family IPC call (launch, relaunch missing, a switch
+ *   that moves apps) is in flight.
+ * - `settling`: it has returned and main's post-launch settle window is
+ *   running, for as long as main said it would (#875).
+ */
+export type LaunchPhase = 'idle' | 'launching' | 'settling'
+
+/** The whole lock, as `LaunchLockHandle.read` returns it. */
+export interface LaunchLockSnapshot {
+  phase: LaunchPhase
+  /** The game whose launch holds the lock, or null when idle. */
+  gameKey: string | null
+  /** When main's settle window ends (epoch ms) while settling, otherwise null. */
+  settleUntil: number | null
+  /**
+   * Which `run` call holds the lock; 0 when idle. A continuation that took the
+   * lock compares this to tell its own lock from a newer one, which a boolean
+   * or a game key cannot do (Codex twice on #864).
+   */
+  runId: number
+}
+
+/** What one game row needs to know about the lock to render it (#875). */
+export interface RowLaunchState {
+  phase: LaunchPhase
+  /** The launch holding the lock is this row's game. */
+  isOwnGame: boolean
+  settleUntil: number | null
+}
 
 export interface LaunchEndOptions {
   /**
    * Marks this as a fresh game launch (not a profile switch or relaunch-missing,
-   * which reuse the same cooldown while the game is already running). Only a
-   * primary launch fires `onLaunchSettled`, so the "now running" cue isn't spoken
-   * after a switch/relaunch.
+   * which run while the game is already up). Only a primary launch fires
+   * `onLaunchSettled`, so the "now running" cue isn't spoken after a switch or
+   * a relaunch.
    */
   primaryLaunch?: boolean
 }
 
+/** The part of a launch-family IPC reply the lock reads: main's settle window. */
+export interface LaunchSettleReply {
+  settleRemainingMs?: number
+}
+
+export interface LaunchLockHandle {
+  /**
+   * Runs one launch-family IPC call under the lock. The lock is taken
+   * synchronously, before `launch` is called, so it is already held when the
+   * IPC goes out (the #843 / #864 rule). When the call returns, the lock stays
+   * held for exactly as long as main's settle window runs, read from the reply,
+   * and is released at once when main reports none. A throw releases it too.
+   */
+  run: <Reply extends LaunchSettleReply>(
+    gameKey: string,
+    launch: () => Promise<Reply>,
+    options?: LaunchEndOptions
+  ) => Promise<Reply>
+  /**
+   * The lock as it is right now. For continuations that suspended on an IPC
+   * call: a rendered prop is the answer from before they suspended, while this
+   * is updated in the same task as every `run` and every release.
+   */
+  read: () => LaunchLockSnapshot
+}
+
 export interface UseLaunchBlockOptions {
   /**
-   * Called once the post-launch cooldown for a PRIMARY launch lapses — i.e. a
-   * fresh game launch has fully settled. Only fires when a cooldown actually ran
-   * (apps were started) AND the launch was flagged `primaryLaunch`. Not called
-   * for profile switches / relaunch-missing, if a new launch pre-empts the
-   * cooldown, or if the component unmounts first.
+   * Called once the settle window of a PRIMARY launch lapses, i.e. a fresh game
+   * launch has fully settled. Not called when main reported no window, for
+   * switches and relaunch-missing, when a newer launch pre-empts the window, or
+   * when the component unmounts first.
    */
   onLaunchSettled?: (gameKey: string) => void
+  /**
+   * Called when a launch-family IPC call returns or throws, before any settle
+   * window, for every kind of launch.
+   */
+  onLaunchEnd?: (gameKey: string) => void
 }
 
 export interface UseLaunchBlockResult {
-  /** The game currently in its launch sequence, or null when idle. */
-  launchingGameKey: string | null
-  handleLaunchStart: (gameKey: string) => void
-  /**
-   * Signals that the launch sequence for `finishedGameKey` is done.
-   * If `cooldownMs` > 0 the block stays active for that duration after the
-   * launch so that the UI remains locked during process-startup time (prevents
-   * accidental double-launches). The cooldown is cancelled if a new launch
-   * starts before it expires. Pass `{ primaryLaunch: true }` for a fresh launch
-   * so the settled cue fires (omit it for switches / relaunch-missing).
-   */
-  handleLaunchEnd: (
-    finishedGameKey: string,
-    cooldownMs?: number,
-    options?: LaunchEndOptions
-  ) => void
+  getRowLaunchState: (gameKey: string) => RowLaunchState
+  /** Stable for the life of the component. */
+  launchLock: LaunchLockHandle
+}
+
+const IDLE_LOCK: LaunchLockSnapshot = { phase: 'idle', gameKey: null, settleUntil: null, runId: 0 }
+
+export function toRowLaunchState(lock: LaunchLockSnapshot, gameKey: string): RowLaunchState {
+  return {
+    phase: lock.phase,
+    isOwnGame: lock.phase !== 'idle' && lock.gameKey === gameKey,
+    settleUntil: lock.settleUntil
+  }
+}
+
+/**
+ * Why an action that needs the lock is refused right now, for a toast; null
+ * when nothing holds the lock. Says which of the three it is (#875): this game
+ * still launching, another game launching, or main's settle window with the
+ * seconds left, worded as main words its own refusal.
+ */
+export function describeLaunchRefusal(
+  state: RowLaunchState,
+  gameName: string,
+  now = Date.now()
+): string | null {
+  if (state.phase === 'launching') {
+    return state.isOwnGame
+      ? `${gameName} is still launching. Try again when it finishes.`
+      : 'Another game is launching. Try again when it finishes.'
+  }
+  if (state.phase === 'settling') {
+    return formatLaunchSettleRefusal((state.settleUntil ?? now) - now)
+  }
+  return null
 }
 
 export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBlockResult {
-  const { onLaunchSettled } = options
-  const [launchingGameKey, setLaunchingGameKey] = useState<string | null>(null)
-  const launchBlockTimeoutRef = useRef<number | null>(null)
+  const [lock, setLockState] = useState<LaunchLockSnapshot>(IDLE_LOCK)
+  // The synchronous copy `read` serves, written together with the state. It is
+  // also what a finishing call decides from, so the settle timer is scheduled
+  // here rather than inside a state updater, which React may run twice.
+  const lockRef = useRef<LaunchLockSnapshot>(IDLE_LOCK)
+  const runCountRef = useRef(0)
+  const settleTimerRef = useRef<number | null>(null)
 
-  // Read the latest callback from the cooldown timer without re-subscribing or
-  // baking a stale closure into the scheduled timeout.
-  const onLaunchSettledRef = useRef(onLaunchSettled)
-  onLaunchSettledRef.current = onLaunchSettled
+  // Read the latest callbacks from the timer and the finishing call without
+  // re-creating the stable handle or baking a stale closure into either.
+  const callbacksRef = useRef(options)
+  callbacksRef.current = options
 
   useEffect(() => {
     return () => {
-      if (launchBlockTimeoutRef.current !== null) {
-        window.clearTimeout(launchBlockTimeoutRef.current)
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
       }
     }
   }, [])
 
-  const handleLaunchStart = (gameKey: string) => {
-    if (launchBlockTimeoutRef.current !== null) {
-      window.clearTimeout(launchBlockTimeoutRef.current)
-      launchBlockTimeoutRef.current = null
+  const launchLock = useMemo<LaunchLockHandle>(() => {
+    const setLock = (next: LaunchLockSnapshot): void => {
+      lockRef.current = next
+      setLockState(next)
     }
 
-    setLaunchingGameKey(gameKey)
-  }
+    const clearSettleTimer = (): void => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = null
+      }
+    }
 
-  const handleLaunchEnd = (
-    finishedGameKey: string,
-    cooldownMs = 0,
-    options: LaunchEndOptions = {}
-  ) => {
-    // Captured per-launch so the scheduled timer fires the settled cue only for a
-    // fresh launch — never after a profile switch / relaunch-missing.
-    const isPrimaryLaunch = options.primaryLaunch === true
+    const release = (
+      runId: number,
+      gameKey: string,
+      settleMs: number,
+      endOptions: LaunchEndOptions
+    ): void => {
+      // A newer call took the lock while this one was in flight; it is theirs
+      // to release, not ours.
+      if (lockRef.current.runId !== runId) return
 
-    setLaunchingGameKey((currentGameKey) => {
-      // Guard: a new launch for a different game may have started while this
-      // one was in flight — leave that key untouched.
-      if (currentGameKey !== finishedGameKey) {
-        return currentGameKey
+      if (settleMs <= 0) {
+        setLock(IDLE_LOCK)
+        return
       }
 
-      if (cooldownMs <= 0) {
-        return null
-      }
-
-      launchBlockTimeoutRef.current = window.setTimeout(() => {
-        launchBlockTimeoutRef.current = null
-        // A new launch would have cleared this timeout in handleLaunchStart, so
-        // reaching here means this game's sequence settled uninterrupted.
-        setLaunchingGameKey((latestGameKey) =>
-          latestGameKey === finishedGameKey ? null : latestGameKey
-        )
-        if (isPrimaryLaunch) {
-          onLaunchSettledRef.current?.(finishedGameKey)
+      setLock({ phase: 'settling', gameKey, settleUntil: Date.now() + settleMs, runId })
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null
+        // A new call clears this timer when it takes the lock, so reaching
+        // here means this game's launch settled uninterrupted.
+        if (lockRef.current.runId !== runId) return
+        setLock(IDLE_LOCK)
+        if (endOptions.primaryLaunch) {
+          callbacksRef.current.onLaunchSettled?.(gameKey)
         }
-      }, cooldownMs)
+      }, settleMs)
+    }
 
-      return currentGameKey
-    })
-  }
+    return {
+      run: async (gameKey, launch, endOptions = {}) => {
+        clearSettleTimer()
+        runCountRef.current += 1
+        const runId = runCountRef.current
+        setLock({ phase: 'launching', gameKey, settleUntil: null, runId })
 
-  return { launchingGameKey, handleLaunchStart, handleLaunchEnd }
+        let settleMs = 0
+        try {
+          const reply = await launch()
+          const remaining = reply?.settleRemainingMs
+          settleMs = typeof remaining === 'number' && remaining > 0 ? remaining : 0
+          return reply
+        } finally {
+          release(runId, gameKey, settleMs, endOptions)
+          callbacksRef.current.onLaunchEnd?.(gameKey)
+        }
+      },
+      read: () => lockRef.current
+    }
+  }, [])
+
+  const getRowLaunchState = useCallback(
+    (gameKey: string): RowLaunchState => toRowLaunchState(lock, gameKey),
+    [lock]
+  )
+
+  return { getRowLaunchState, launchLock }
 }

@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode
-} from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   createProfileId,
   getActiveGameProfile,
@@ -29,17 +21,18 @@ import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
 import { useGameProfile } from '../../hooks/useGameProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
 import { useEditorHandOff } from '../../hooks/useEditorHandOff'
+import {
+  describeLaunchRefusal,
+  toRowLaunchState,
+  type LaunchLockHandle,
+  type RowLaunchState
+} from '../../hooks/useLaunchBlock'
 import { GameIcon } from './GameIcon'
 import { GameRowTitle } from './GameRowTitle'
 import type { RunningAppIcon } from './RunningAppsStrip'
 import { GameRowActions } from './GameRowActions'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { useAppDirty } from '../../contexts/AppDirtyContext'
-
-// How long to block a second launch attempt after apps have been started.
-// Gives processes time to register before another launch would duplicate them.
-// Cooldown is skipped (0 ms) when no apps were actually launched.
-const POST_LAUNCH_BLOCK_MS = 10000
 
 export function GameRow({
   game,
@@ -54,10 +47,8 @@ export function GameRow({
   gamePathMissing,
   gameIconUrl,
   isDimmed,
-  isLaunching,
-  isLaunchBlocked,
-  onLaunchStart,
-  onLaunchEnd,
+  launchState,
+  launchLock,
   onRunningStateRefresh,
   onToggleEditor,
   onCloseEditor,
@@ -95,13 +86,12 @@ export function GameRow({
   gamePathMissing: boolean
   gameIconUrl?: string
   isDimmed: boolean
-  isLaunching: boolean
-  isLaunchBlocked: boolean
-  onLaunchStart: (gameKey: string) => void
-  // `primaryLaunch` marks a fresh game launch (vs a profile switch / relaunch-
-  // missing) so the launch-block only speaks the "now running" cue after a real
-  // launch.
-  onLaunchEnd: (gameKey: string, cooldownMs?: number, options?: { primaryLaunch?: boolean }) => void
+  // The launch lock as this row renders it. Global: any game's launch, or main's
+  // settle window after it, blocks every row (#875).
+  launchState: RowLaunchState
+  // Every launch this row starts goes through `launchLock.run`, which takes the
+  // lock before the IPC call and holds it for main's settle window after it.
+  launchLock: LaunchLockHandle
   onRunningStateRefresh: () => Promise<void>
   onToggleEditor: () => void
   // Explicit close for this row's editor (key-guarded functional update) so the
@@ -151,33 +141,11 @@ export function GameRow({
     isActiveRef.current = isActive
   }, [isActive])
 
-  // Same mirror, same reason, for the launch lock (Codex on #864). The switch
-  // gate below is checked before an IPC round-trip and acted on after it, and a
-  // captured prop cannot see a launch that started in between: the re-render
-  // does not reach an async closure that already read it.
-  //
-  // LAYOUT effect, not a passive one, and that is load-bearing (CodeRabbit on
-  // #864). A passive effect is scheduled and can run after paint, while the
-  // continuation this mirror exists for resumes on a microtask as soon as its
-  // IPC settles. The passive version could therefore lose the race and hand the
-  // continuation the answer from before the launch, which is the whole bug.
-  // Committing synchronously puts the update in the same task as the click that
-  // started the launch, ahead of any continuation that resumes after it.
-  const isLaunchBlockedRef = useRef(isLaunchBlocked)
-  // How many times the lock has been HANDED BACK. This is the identity a plain
-  // "did I start it" boolean could not provide (Codex twice on #864): the lock
-  // can be released and taken again by someone else while a switch is suspended,
-  // and both times that happened the boolean went on claiming a lock that was no
-  // longer the one it started. Counting releases lets a suspended continuation
-  // ask the only question that matters, which is whether the lock it is looking
-  // at is still the one it took, rather than merely whether it ever took one.
-  const lockReleaseCountRef = useRef(0)
-  useLayoutEffect(() => {
-    if (isLaunchBlockedRef.current && !isLaunchBlocked) {
-      lockReleaseCountRef.current += 1
-    }
-    isLaunchBlockedRef.current = isLaunchBlocked
-  }, [isLaunchBlocked])
+  // The rendered half of the lock. Continuations that suspended on an IPC call
+  // read `launchLock.read()` instead: a prop is the answer from before they
+  // suspended, and a launch that started in between never reaches them through
+  // a re-render (Codex on #864).
+  const isLaunchBlocked = launchState.phase !== 'idle'
 
   // Removes a still-pending "+" profile and restores the previously-active one.
   // Clears the ref up front so the two callers (the close effect and the
@@ -316,20 +284,23 @@ export function GameRow({
     // empty-diff fall-through was more permissive than the path beside it, so
     // this makes the two agree rather than inventing a rule.
     //
-    // `isLaunchBlocked` covers the whole dangerous span by construction: the
-    // abort only reaches controllers still in the registry, every one is
-    // unregistered in a `finally` when its sequence returns, and every launch
-    // initiator sets this flag synchronously before dispatching its IPC.
+    // The lock covers the whole dangerous span by construction: the abort only
+    // reaches controllers still in the registry, every one is unregistered in a
+    // `finally` when its sequence returns, and every launch initiator takes the
+    // lock through `launchLock.run`, synchronously, before its IPC goes out.
     //
     // This is the entry gate and it reads the PROP, which is correct here
     // because nothing has suspended yet. It is not the last word: everything
     // after this point is separated from the save by at least one await, so the
     // authoritative check is the one immediately before `saveProfileSet`, which
-    // reads the ref. Refusing early is still worth it, because it spares an IPC
-    // round-trip and, on a running row, avoids raising a switch confirmation
-    // for something that is going to be refused anyway.
-    if (isLaunchBlocked) {
-      notify('Launch is settling. Try again shortly.', 'warn')
+    // reads the lock as it is then. Refusing early is still worth it, because it
+    // spares an IPC round-trip and, on a running row, avoids raising a switch
+    // confirmation for something that is going to be refused anyway. The toast
+    // says which of the three it is: this game launching, another game, or
+    // main's settle window with the seconds left (#875).
+    const refusal = describeLaunchRefusal(launchState, game.name)
+    if (refusal) {
+      notify(refusal, 'warn')
       return
     }
 
@@ -349,22 +320,21 @@ export function GameRow({
 
     try {
       let switchWarning: string | undefined
-      // Whether the lock the check below sees is OUR OWN (Codex P1 on #864).
-      // A confirmed running switch calls `onLaunchStart` itself and then holds
-      // the lock through the post-launch cooldown, so a check that rejects any
-      // active lock would reject this switch's own, leave the apps moved and
-      // never save the profile. It is also the case that needs the check least:
-      // running `switchProfileApps` means main's guard already ran, and it
-      // refuses a competing launch for as long as our controller is registered.
+      // The run id of the lock this switch took, so the check below can tell
+      // OUR OWN lock from anyone else's (Codex P1 on #864). A confirmed running
+      // switch takes the lock itself and holds it through main's settle window,
+      // so a check that rejected any active lock would reject this switch's own,
+      // leave the apps moved and never save the profile. It is also the case
+      // that needs the check least: running `switchProfileApps` means main's
+      // guard already ran.
       //
-      // Paired with the release count, because ownership has to expire. It ends
-      // the moment the lock goes back, whether that is immediately (a switch
-      // that started nothing gets a zero cooldown) or ten seconds later (the
-      // cooldown running out while the refresh below is still pending). In both
-      // cases the next lock belongs to someone else, and both were shipped as
-      // bugs before this counter existed.
-      let ownsTheLaunchLock = false
-      let lockReleaseCountWhenTaken = 0
+      // An id rather than a boolean, because ownership has to expire. It ends
+      // the moment the lock goes back, whether that is immediately (main reports
+      // no settle window) or ten seconds later (the window running out while
+      // the refresh below is still pending). In both cases the next lock is a
+      // new run with a new id, and both were shipped as bugs when ownership was
+      // a boolean (Codex twice on #864).
+      let ownLaunchRunId: number | null = null
 
       if (isRunning) {
         const diff = await getProfileSwitchDiff(game.key, currentProfile.id, nextProfile.id)
@@ -398,10 +368,13 @@ export function GameRow({
             return
           }
 
-          onLaunchStart(game.key)
-          ownsTheLaunchLock = true
-          lockReleaseCountWhenTaken = lockReleaseCountRef.current
-          const result = await switchProfileApps(game.key, currentProfile.id, nextProfile.id)
+          const switching = launchLock.run(game.key, () =>
+            switchProfileApps(game.key, currentProfile.id, nextProfile.id)
+          )
+          // Read straight after `run`, which takes the lock synchronously, so
+          // this is the id of the lock this switch holds.
+          ownLaunchRunId = launchLock.read().runId
+          const result = await switching
           // The kill phase runs before the switch can cancel or fail, so a
           // stranded consent prompt has to be reported on every one of the
           // three exits below — main already drained the count to build this
@@ -417,7 +390,6 @@ export function GameRow({
                 .join(' '),
               'warn'
             )
-            onLaunchEnd(game.key, result.launchedCount === 0 ? 0 : POST_LAUNCH_BLOCK_MS)
             return
           }
           if (!result.success) {
@@ -431,10 +403,8 @@ export function GameRow({
                 .join(' '),
               'error'
             )
-            onLaunchEnd(game.key, result.launchedCount === 0 ? 0 : POST_LAUNCH_BLOCK_MS)
             return
           }
-          onLaunchEnd(game.key, result.launchedCount === 0 ? 0 : POST_LAUNCH_BLOCK_MS)
 
           const switchWarnings: string[] = []
           if (result.killFailures && result.killFailures.length > 0) {
@@ -477,11 +447,13 @@ export function GameRow({
       // on a failed switch. The alternative is killing a launch the user just
       // started, which is #843 itself and gives them a game that never starts
       // with nothing on screen to explain it.
-      const stillHoldsItsOwnLock =
-        ownsTheLaunchLock && lockReleaseCountRef.current === lockReleaseCountWhenTaken
-
-      if (!stillHoldsItsOwnLock && isLaunchBlockedRef.current) {
-        notify('Launch is settling. Try again shortly.', 'warn')
+      const lockNow = launchLock.read()
+      const lateRefusal =
+        lockNow.runId === ownLaunchRunId
+          ? null
+          : describeLaunchRefusal(toRowLaunchState(lockNow, game.key), game.name)
+      if (lateRefusal) {
+        notify(lateRefusal, 'warn')
         return
       }
 
@@ -506,7 +478,6 @@ export function GameRow({
         switchWarning || gameArgsNote ? 5000 : undefined
       )
     } catch (err) {
-      onLaunchEnd(game.key, 0)
       notify('Failed to switch profile', 'error')
       console.error(err)
     }
@@ -559,17 +530,16 @@ export function GameRow({
     // launch and the "now running" cue should fire; the aggregate would suppress
     // it (#587).
     const wasRunning = isGameRunning
-    let cooldownMs = 0
 
     try {
-      onLaunchStart(game.key)
       // Polite SR cue that a launch has begun. The button's spinner + aria-busy
       // are visual/verbosity-dependent; this live-region announcement is the
       // reliable spoken "launch started" feedback, paired with the existing
       // "X is now running" settle cue (#612).
       announce(`Launching ${game.name}`)
-      const result = await launchProfile(game.key)
-      cooldownMs = result.launchedCount === 0 ? 0 : POST_LAUNCH_BLOCK_MS
+      const result = await launchLock.run(game.key, () => launchProfile(game.key), {
+        primaryLaunch: !wasRunning
+      })
 
       // A kill (Close Apps) mid-sequence stopped the loop before it spawned
       // everything (#670) — this is neither a success nor a failure, so it
@@ -616,8 +586,6 @@ export function GameRow({
     } catch (err) {
       notify('Failed to launch profile', 'error')
       console.error(err)
-    } finally {
-      onLaunchEnd(game.key, cooldownMs, { primaryLaunch: !wasRunning })
     }
   }
 
@@ -667,12 +635,8 @@ export function GameRow({
       return
     }
 
-    let cooldownMs = 0
-
     try {
-      onLaunchStart(game.key)
-      const result = await relaunchMissingProfile(game.key)
-      cooldownMs = result.launchedCount === 0 ? 0 : POST_LAUNCH_BLOCK_MS
+      const result = await launchLock.run(game.key, () => relaunchMissingProfile(game.key))
 
       // Same cancellation case as handleLaunch above (#670).
       if (result.cancelled) {
@@ -713,8 +677,6 @@ export function GameRow({
     } catch (err) {
       notify('Failed to relaunch missing apps', 'error')
       console.error(err)
-    } finally {
-      onLaunchEnd(game.key, cooldownMs)
     }
   }
 
@@ -821,8 +783,7 @@ export function GameRow({
 
         <GameRowActions
           isActive={isActive}
-          isLaunching={isLaunching}
-          isLaunchBlocked={isLaunchBlocked}
+          launchState={launchState}
           canKill={canKill}
           canCloseLeftovers={canCloseLeftovers}
           canRelaunch={canRelaunch}
@@ -891,18 +852,15 @@ export function GameRow({
                 onLaunchRequest={(launcher) => {
                   handleLaunchRequest.current = launcher
                 }}
-                onLaunchStart={() => {
+                runLaunch={(launch) => {
                   announce(`Launching ${game.name}`)
-                  onLaunchStart(game.key)
+                  // primaryLaunch only when the game EXE wasn't already running
+                  // (isGameRunning, not the aggregate), so the "now running" cue
+                  // isn't spoken for a launch that merely (re)starts companion
+                  // apps for an already-running game — but still fires when
+                  // only a companion was up (#587).
+                  return launchLock.run(game.key, launch, { primaryLaunch: !isGameRunning })
                 }}
-                // primaryLaunch only when the game EXE wasn't already running
-                // (isGameRunning, not the aggregate), so the "now running" cue
-                // isn't spoken for a launch that merely (re)starts companion apps
-                // for an already-running game — but still fires when only a
-                // companion was up (#587).
-                onLaunchEnd={(cooldownMs) =>
-                  onLaunchEnd(game.key, cooldownMs, { primaryLaunch: !isGameRunning })
-                }
               />
             </div>
           )}
