@@ -133,6 +133,11 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
   const lockRef = useRef<LaunchLockSnapshot>(IDLE_LOCK)
   const runCountRef = useRef(0)
   const settleTimerRef = useRef<number | null>(null)
+  // Set on unmount. A call still in flight then must not schedule a settle
+  // timer, which nothing would clear and which would speak the settled cue for
+  // a list that is gone (CodeRabbit on #1125). A settings save can remount the
+  // list mid-launch.
+  const disposedRef = useRef(false)
 
   // Read the latest callbacks from the timer and the finishing call without
   // re-creating the stable handle or baking a stale closure into either.
@@ -140,7 +145,11 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
   callbacksRef.current = options
 
   useEffect(() => {
+    // Reset on mount as well, because StrictMode runs the cleanup and the
+    // effect again on the same refs.
+    disposedRef.current = false
     return () => {
+      disposedRef.current = true
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current)
       }
@@ -168,7 +177,7 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
     ): void => {
       // A newer call took the lock while this one was in flight; it is theirs
       // to release, not ours.
-      if (lockRef.current.runId !== runId) return
+      if (lockRef.current.runId !== runId || disposedRef.current) return
 
       if (settleMs <= 0) {
         setLock(IDLE_LOCK)

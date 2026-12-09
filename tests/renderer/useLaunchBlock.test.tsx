@@ -222,6 +222,28 @@ describe('onLaunchSettled (#541)', () => {
     expect(onLaunchSettled).not.toHaveBeenCalled()
   })
 
+  // A settings save can remount the list while a launch is in flight. The late
+  // reply must not schedule a timer that nothing clears, which would speak the
+  // cue for a list that is gone (CodeRabbit on #1125).
+  test('does not fire when the list unmounts before the reply arrives', async () => {
+    const call = deferredLaunch<{ settleRemainingMs?: number }>()
+    let pending: Promise<unknown> | undefined
+    act(() => {
+      pending = api!.launchLock.run('iracing', call.launch, { primaryLaunch: true })
+    })
+
+    act(() => root?.unmount())
+    root = null
+    await act(async () => {
+      call.resolve({ settleRemainingMs: 10000 })
+      await pending
+    })
+    act(() => vi.advanceTimersByTime(10000))
+
+    expect(onLaunchSettled).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   test('does not fire when a newer launch pre-empts the window', async () => {
     await runToEnd('iracing', { settleRemainingMs: 10000 }, { primaryLaunch: true })
     act(() => vi.advanceTimersByTime(5000))
