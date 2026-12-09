@@ -157,6 +157,19 @@ export function isAnyLaunchActive(): boolean {
   return activeLaunches.size > 0
 }
 
+/**
+ * The refusal a launch gets while the post-launch settle window runs, or
+ * undefined once it has passed. Exported for the profile-switch handler, which
+ * has to ask BEFORE its kill phase: asked only inside launchProfileApps, the
+ * refusal came after the outgoing profile's apps were already closed (#875).
+ */
+export function getLaunchSettleRefusal(now = Date.now()): string | undefined {
+  const remainingMs = launchBlockedUntil - now
+  return remainingMs > 0
+    ? `Launch is settling. Try again in ${Math.ceil(remainingMs / 1000)}s.`
+    : undefined
+}
+
 /** The launch gate as the next Launch click would find it, for the debug snapshot (#867). */
 export function describeLaunchGate(now = Date.now()) {
   return {
@@ -201,12 +214,9 @@ export async function launchProfileApps(
     return { success: false, error: 'Another profile is already launching.' }
   }
 
-  const cooldownRemainingMs = launchBlockedUntil - Date.now()
-  if (cooldownRemainingMs > 0) {
-    return {
-      success: false,
-      error: `Launch is settling. Try again in ${Math.ceil(cooldownRemainingMs / 1000)}s.`
-    }
+  const settleRefusal = getLaunchSettleRefusal()
+  if (settleRefusal) {
+    return { success: false, error: settleRefusal }
   }
 
   activeLaunches.add(gameKey)

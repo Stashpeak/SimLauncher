@@ -17,6 +17,8 @@ const unregisterActiveLaunch = vi.fn()
 // Models spawn.ts's `activeLaunches.size > 0` gate. Default false (nothing in
 // flight); the eviction-guard regression tests below flip it to true.
 const isAnyLaunchActive = vi.fn(() => false)
+// Models spawn.ts's post-launch settle window. Default: no window running.
+const getLaunchSettleRefusal = vi.fn((): string | undefined => undefined)
 
 const GAME_ENTRY = { key: 'iracing', path: 'C:/Games/iRacingUI.exe' }
 const SIMHUB_ENTRY = { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
@@ -73,6 +75,7 @@ async function loadLaunchHandlers() {
     registerActiveLaunch,
     unregisterActiveLaunch,
     isAnyLaunchActive,
+    getLaunchSettleRefusal,
     // Real implementation, resolved lazily so the handlers' second gate half
     // reads the same registry the tests pre-register controllers into (#716
     // inverse window).
@@ -122,6 +125,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   collidingPaths.clear()
   isAnyLaunchActive.mockReturnValue(false)
+  getLaunchSettleRefusal.mockReturnValue(undefined)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
   killProfileApps.mockResolvedValue({
@@ -425,6 +429,38 @@ test('switch-profile-apps is rejected while another handler is in its pre-launch
   } finally {
     state.unregisterActiveLaunch('iracing', inFlight)
   }
+})
+
+// #875: the settle half of launchProfileApps' gate was only asked inside
+// launchProfileApps, AFTER the switch's kill phase. A switch landing in the
+// window closed the outgoing profile's apps, then the incoming start was
+// refused and the renderer skipped the save: apps closed, nothing started,
+// profile unchanged. Reachable on 1.3.0 without a reload, because main arms
+// the window after any attempted launch (failed spawns too) while the
+// renderer arms its copy only when something started.
+test('switch-profile-apps in the settle window is refused before anything is closed', async () => {
+  const handlers = await loadLaunchHandlers()
+  const utilA = { key: 'customapp1', path: 'C:/Tools/UtilA.exe' }
+  const utilB = { key: 'customapp2', path: 'C:/Tools/UtilB.exe' }
+  buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
+    profileId === 'p-from' ? [GAME_ENTRY, utilA] : [GAME_ENTRY, utilB]
+  )
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'utila.exe']),
+    succeeded: true
+  })
+  const refusal = 'Launch is settling. Try again in 4s.'
+  getLaunchSettleRefusal.mockReturnValue(refusal)
+  // Faithful to the real gate: launchProfileApps refuses inside the window.
+  launchProfileApps.mockResolvedValue({ success: false, error: refusal })
+
+  await expect(
+    handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ success: false, error: refusal })
+
+  expect(killProfileApps).not.toHaveBeenCalled()
+  expect(registerActiveLaunch).not.toHaveBeenCalled()
+  expect(launchProfileApps).not.toHaveBeenCalled()
 })
 
 // THE profile-switch invariant: switching profiles mid-session must never
