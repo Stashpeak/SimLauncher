@@ -841,6 +841,7 @@ async function loadProcessModules() {
 
   return {
     launchProfileApps: spawnModule.launchProfileApps,
+    getLaunchSettleRemainingMs: spawnModule.getLaunchSettleRemainingMs,
     spawnDetachedApp: spawnModule.spawnDetachedApp,
     killLaunchedApps: killModule.killLaunchedApps,
     killProfileApps: killModule.killProfileApps,
@@ -6683,6 +6684,26 @@ test('rapid re-launch within the cooldown window returns the settling message (#
     success: false,
     error: expect.stringMatching(/Launch is settling\. Try again in 8s\./)
   })
+
+  dateNow.mockRestore()
+})
+
+// #875: the launch IPC handlers put this on every reply, and the renderer holds
+// its lock for exactly this long, so it has to count down from the launch that
+// armed it and stop at zero.
+test('getLaunchSettleRemainingMs counts down the window a launch armed (#875)', async () => {
+  const dateNow = vi.spyOn(Date, 'now')
+
+  dateNow.mockReturnValue(10_000)
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps, getLaunchSettleRemainingMs } = await loadProcessModules()
+
+  expect(getLaunchSettleRemainingMs()).toBe(0)
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+
+  expect(getLaunchSettleRemainingMs(12_500)).toBe(7_500)
+  expect(getLaunchSettleRemainingMs(20_000)).toBe(0)
+  expect(getLaunchSettleRemainingMs(25_000)).toBe(0)
 
   dateNow.mockRestore()
 })

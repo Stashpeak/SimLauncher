@@ -25,9 +25,9 @@ export interface LaunchSummaryDetails {
   startedGameName?: string
   /**
    * Elevated handoffs whose consent prompt was still unanswered when the
-   * sequence ended. `launchedCount` keeps counting them, because the cooldown
-   * it drives has to cover a late approval; the sentence gives them their own
-   * clause instead of folding them into "Started N apps" (#897).
+   * sequence ended. `launchedCount` keeps counting them, as it counts every
+   * handoff; the sentence gives them their own clause instead of folding them
+   * into "Started N apps" (#897).
    */
   awaitingElevationCount?: number
 }

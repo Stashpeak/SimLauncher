@@ -2,6 +2,7 @@ import type { WebContents } from 'electron'
 import fs from 'fs'
 import path from 'path'
 
+import { formatLaunchSettleRefusal } from '../../shared/launchSettle'
 import { writeAppErrorLog } from '../errorLog'
 import {
   getActiveProfileForGame,
@@ -158,23 +159,30 @@ export function isAnyLaunchActive(): boolean {
 }
 
 /**
+ * How long the post-launch settle window still runs, in ms, or 0 once it has
+ * passed. The launch IPC handlers put it on every reply, so the renderer's
+ * launch lock mirrors this window instead of keeping a copy of its own (#875).
+ */
+export function getLaunchSettleRemainingMs(now = Date.now()): number {
+  return Math.max(0, launchBlockedUntil - now)
+}
+
+/**
  * The refusal a launch gets while the post-launch settle window runs, or
  * undefined once it has passed. Exported for the profile-switch handler, which
  * has to ask BEFORE its kill phase: asked only inside launchProfileApps, the
  * refusal came after the outgoing profile's apps were already closed (#875).
  */
 export function getLaunchSettleRefusal(now = Date.now()): string | undefined {
-  const remainingMs = launchBlockedUntil - now
-  return remainingMs > 0
-    ? `Launch is settling. Try again in ${Math.ceil(remainingMs / 1000)}s.`
-    : undefined
+  const remainingMs = getLaunchSettleRemainingMs(now)
+  return remainingMs > 0 ? formatLaunchSettleRefusal(remainingMs) : undefined
 }
 
 /** The launch gate as the next Launch click would find it, for the debug snapshot (#867). */
 export function describeLaunchGate(now = Date.now()) {
   return {
     sequencesRunning: Array.from(activeLaunches),
-    postLaunchBlockRemainingMs: Math.max(0, launchBlockedUntil - now),
+    postLaunchBlockRemainingMs: getLaunchSettleRemainingMs(now),
     launchRunId,
     lateElevatedOutcomes: Array.from(lateElevatedOutcomes, ([handoffId, outcome]) => ({
       handoffId,
@@ -623,9 +631,8 @@ export async function launchProfileApps(
           ? buildPluralElevatedWarning(standingElevated.length, trackingEnabled)
           : undefined
 
-    // A handoff still waiting on its prompt is in `launchedCount`, because the
-    // cooldown that count drives has to cover a late approval, and it is in the
-    // hedged warning above. It must not be in "Started N apps" beside them: the
+    // A handoff still waiting on its prompt is in `launchedCount`, which counts
+    // every handoff, and it is in the hedged warning above. It must not be in "Started N apps" beside them: the
     // smoke run read "Started 4 apps" next to a prompt nobody had answered (#897).
     const awaitingElevationCount = elevatedResults.filter(
       (result) => elevatedFate(result) === 'unknown'

@@ -19,6 +19,7 @@ const unregisterActiveLaunch = vi.fn()
 const isAnyLaunchActive = vi.fn(() => false)
 // Models spawn.ts's post-launch settle window. Default: no window running.
 const getLaunchSettleRefusal = vi.fn((): string | undefined => undefined)
+const getLaunchSettleRemainingMs = vi.fn(() => 0)
 
 const GAME_ENTRY = { key: 'iracing', path: 'C:/Games/iRacingUI.exe' }
 const SIMHUB_ENTRY = { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
@@ -76,6 +77,7 @@ async function loadLaunchHandlers() {
     unregisterActiveLaunch,
     isAnyLaunchActive,
     getLaunchSettleRefusal,
+    getLaunchSettleRemainingMs,
     // Real implementation, resolved lazily so the handlers' second gate half
     // reads the same registry the tests pre-register controllers into (#716
     // inverse window).
@@ -126,6 +128,7 @@ beforeEach(() => {
   collidingPaths.clear()
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
+  getLaunchSettleRemainingMs.mockReturnValue(0)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
   killProfileApps.mockResolvedValue({
@@ -451,16 +454,66 @@ test('switch-profile-apps in the settle window is refused before anything is clo
   })
   const refusal = 'Launch is settling. Try again in 4s.'
   getLaunchSettleRefusal.mockReturnValue(refusal)
+  getLaunchSettleRemainingMs.mockReturnValue(3500)
   // Faithful to the real gate: launchProfileApps refuses inside the window.
   launchProfileApps.mockResolvedValue({ success: false, error: refusal })
 
+  // The refusal carries the window too, so a renderer that was idle while main
+  // settled holds its lock for the rest of it.
   await expect(
     handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ success: false, error: refusal })
+  ).resolves.toEqual({ success: false, error: refusal, settleRemainingMs: 3500 })
 
   expect(killProfileApps).not.toHaveBeenCalled()
   expect(registerActiveLaunch).not.toHaveBeenCalled()
   expect(launchProfileApps).not.toHaveBeenCalled()
+})
+
+// #875: the renderer's launch lock mirrors main's settle window rather than
+// keeping a copy armed on `launchedCount`, which disagreed with main after a
+// launch in which every app failed. So every launch-family reply carries the
+// window as it stands once the handler is done, read AFTER the launch, which is
+// what armed it.
+test('every launch-family reply carries the settle window main armed', async () => {
+  const handlers = await loadLaunchHandlers()
+  buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY, SIMHUB_ENTRY])
+  buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
+    profileId === 'p-from' ? [GAME_ENTRY] : [GAME_ENTRY, SIMHUB_ENTRY]
+  )
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe']),
+    succeeded: true
+  })
+  // A launch in which every app failed: nothing started, and main still arms
+  // the window, because it arms it on any attempt.
+  launchProfileApps.mockImplementation(async () => {
+    getLaunchSettleRemainingMs.mockReturnValue(10000)
+    return { success: false, error: 'Failed to launch SimHub.exe: spawn EACCES', launchedCount: 0 }
+  })
+
+  for (const [channel, args] of [
+    ['launch-profile', ['iracing']],
+    ['relaunch-missing-profile', ['iracing']],
+    ['switch-profile-apps', ['iracing', 'p-from', 'p-to']]
+  ] as const) {
+    getLaunchSettleRemainingMs.mockReturnValue(0)
+    await expect(handlers[channel](event, ...args)).resolves.toMatchObject({
+      success: false,
+      launchedCount: 0,
+      settleRemainingMs: 10000
+    })
+  }
+  expect(launchProfileApps).toHaveBeenCalledTimes(3)
+})
+
+test('a reply carries no settle window when none runs', async () => {
+  const handlers = await loadLaunchHandlers()
+  buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY])
+
+  const result = (await handlers['launch-profile'](event, 'iracing')) as Record<string, unknown>
+
+  expect(result.success).toBe(true)
+  expect('settleRemainingMs' in result).toBe(false)
 })
 
 // THE profile-switch invariant: switching profiles mid-session must never
