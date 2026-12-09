@@ -12,6 +12,7 @@ export {
   cancelPendingElevatedHandoffs,
   dismissAppIcon,
   hasOtherActiveLaunchControllers,
+  isLaunchActiveForGame,
   registerActiveLaunch,
   unregisterActiveLaunch
 } from './processes/state'

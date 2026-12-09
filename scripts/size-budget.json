@@ -7,7 +7,7 @@
   ],
   "thresholdCodeLines": 300,
   "budgets": {
-    "src/main/ipc/config.ts": 372,
+    "src/main/ipc/config.ts": 417,
     "src/main/processes/kill.ts": 602,
     "src/main/processes/running.ts": 508,
     "src/main/processes/spawn.ts": 789,

@@ -5,7 +5,13 @@ import fs from 'fs'
 import { getHighestReferencedCustomSlot } from '../../shared/domain/slots'
 import { getConfigFileDefaultPath, rememberConfigFile } from '../dialogFolders'
 import { migrateProfilesToNamedSets } from '../migrator'
-import { getProfileSwitchLeavingKeys, isStoredProfileSet, type StoredProfileSet } from '../profiles'
+import {
+  getProfileSwitchLeavingKeys,
+  getStoredProfiles,
+  hasStoredNamedProfile,
+  isStoredProfileSet,
+  type StoredProfileSet
+} from '../profiles'
 import {
   CONFIG_FILE_NAME,
   KNOWN_GAME_KEYS,
@@ -31,6 +37,7 @@ import {
   abortActiveLaunches,
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
+  isLaunchActiveForGame,
   publishRunningApps
 } from '../processes'
 import { applyTrayVisibility } from '../tray'
@@ -267,6 +274,106 @@ function getSanitizedProfileRecord(profiles: unknown) {
   return Object.keys(safeProfiles).length > 0 ? safeProfiles : undefined
 }
 
+/**
+ * For `save-profiles`: put back each game's stored `activeProfileId` wherever
+ * it still names a profile in the incoming set (#843). Mutates `incoming`,
+ * which is the handler's own sanitized copy.
+ */
+function keepStoredActiveProfileIds(incoming: Record<string, StoredProfileSet>): void {
+  const stored = store.get('profiles')
+  if (!isRecord(stored)) return
+  for (const [gameKey, profileSet] of Object.entries(incoming)) {
+    const storedSet = stored[gameKey]
+    if (!isStoredProfileSet(storedSet)) continue
+    const storedId = storedSet.activeProfileId
+    if (profileSet.profiles.some((profile) => isRecord(profile) && profile.id === storedId)) {
+      incoming[gameKey] = { ...profileSet, activeProfileId: storedId }
+    }
+  }
+}
+
+// Worded for every caller, so none has to compose its own: the row's switch
+// shows it as is, the editor's save and delete put what did not happen first.
+const LAUNCH_ACTIVE_PROFILE_ERROR =
+  'The game is still launching, so its profile cannot change yet. Try again when it finishes.'
+
+type ProfileCommit = { success: true } | { success: false; reason: 'launch-active'; error: string }
+
+/**
+ * The one write behind `save-profile` and `set-active-profile`, so the two
+ * cannot disagree about what a departure does (#843).
+ *
+ * A departure while this game's launch is in flight is refused and writes
+ * nothing. It used to go through and stop the whole sequence, including the
+ * entries the incoming profile keeps, so the game never started (#843). The
+ * renderer refuses it first, but its lock is renderer state that a reload or a
+ * list remount resets, so this is the check that cannot be talked past.
+ *
+ * Only this game's sequence, and no settle window. Main's window is one value
+ * for the whole process (spawn.ts), so refusing on it would refuse every other
+ * game's switch, which #875 decision 9 item 4 rules out. And the row's own
+ * switch arms it, so it would refuse the commit of the switch that armed it:
+ * apps moved, profile unchanged (#879 decision 5). The renderer refuses the
+ * window instead.
+ *
+ * Synchronous from the read to the write. electron-store writes synchronously,
+ * so nothing else in main can write profiles in between.
+ */
+function commitProfileSet(gameKey: string, profileSet: StoredProfileSet): ProfileCommit {
+  // Computed BEFORE the write, because the outgoing side only exists on disk
+  // until the write below replaces it.
+  const leavingKeys = getProfileSwitchLeavingKeys(gameKey, profileSet)
+  // `leavingKeys` is empty for anything that is not a departure: an edit of
+  // the profile already active, or a switch to one that enables everything
+  // the outgoing one did. Neither stops the launch, so neither is refused.
+  if (leavingKeys.length > 0 && isLaunchActiveForGame(gameKey)) {
+    return { success: false, reason: 'launch-active', error: LAUNCH_ACTIVE_PROFILE_ERROR }
+  }
+  const storedProfiles = store.get('profiles')
+  const profiles = isRecord(storedProfiles) ? storedProfiles : {}
+  profiles[gameKey] = profileSet
+  store.set('profiles', profiles)
+  // A pending UAC handoff has never started, so it is in no tasklist snapshot,
+  // so `switch-profile-apps` can never see it through its kill phase. And the
+  // renderer often does not reach that handler at all, because it gates the
+  // whole IPC on a diff the handoff contributes zero to (GameRow) and falls
+  // through to this save instead. Approving the old prompt afterwards then
+  // starts a companion belonging to a profile the user has already left
+  // (#782).
+  //
+  // Here as well as in the switch handler because THIS is the call the
+  // renderer cannot skip: every switch commits here, whether or not it called
+  // the switch. Scoped to the leaving slots, so a plain profile edit (same
+  // `activeProfileId`) cancels nothing, and a switch never touches a prompt
+  // for an app the incoming profile also enables. A switch that already
+  // cancelled them leaves nothing here to cancel twice.
+  //
+  // Matched by SLOT KEY, not path. Two slots can point at one exe (#357), so
+  // a path match would cancel the retained slot's prompt alongside the
+  // leaving one (CodeRabbit on #782). And the registry stores the path as
+  // launched while the leaving set comes from the CURRENT config, so a path
+  // edited in Settings while its prompt is unanswered would make the two
+  // disagree and the handoff outlive the switch (Codex P2 on #842).
+  //
+  // Killing a host does NOT remove its consent prompt, so the count of those
+  // killed goes to the renderer, which explains the dead dialog (#809).
+  reportStrandedConsentPrompts(cancelDepartingHandoffs(gameKey, leavingKeys))
+  notifyStoreConfigChanged({ reason: 'save-profile', keys: ['profiles'] })
+  // Republish so a tracking toggle takes effect on save rather than on the
+  // next poll (#591). Saving a profile changes which processes are surfaced
+  // at all, and the tasklist scan is the only other thing that would notice,
+  // up to 12s later on the SLOW cadence. This is also what finally gives the
+  // 'config' change reason a producer; it has been declared and unused.
+  //
+  // The row's switch relies on this too: the end of `switch-profile-apps`
+  // skips its own publish on a switch, because the store still names the
+  // outgoing profile until this commit (spawn.ts).
+  publishRunningApps('config').catch((err) => {
+    console.error('Failed to publish running apps after a profile change:', err)
+  })
+  return { success: true }
+}
+
 export function registerConfigHandlers(): void {
   // export-config: writes only the sanitised subset of the store (via
   // getSupportedConfigValues) so internal migration flags and transient keys
@@ -480,56 +587,61 @@ export function registerConfigHandlers(): void {
     return store.get('profiles')
   })
 
+  // Invalid input still answers `undefined`, which every caller treats as a
+  // write that went through, as before #843: a renderer that sends a malformed
+  // set has nothing useful to tell the user either way.
   ipcMain.handle('save-profile', (_event, gameKey: unknown, profileSet: unknown) => {
     if (typeof gameKey !== 'string' || !gameKey) return
     const sanitizedProfileSet = getSanitizedProfileSet(gameKey, profileSet)
     if (!sanitizedProfileSet) return
-    // Computed BEFORE the write, because the outgoing side only exists on disk
-    // until the next line replaces it.
-    const leavingKeys = getProfileSwitchLeavingKeys(gameKey, sanitizedProfileSet)
-    const storedProfiles = store.get('profiles')
-    const profiles = isRecord(storedProfiles) ? storedProfiles : {}
-    profiles[gameKey] = sanitizedProfileSet
-    store.set('profiles', profiles)
-    // A pending UAC handoff has never started, so it is in no tasklist snapshot,
-    // so `switch-profile-apps` can never see it through its kill phase. And the
-    // renderer often does not reach that handler at all, because it gates the
-    // whole IPC on a diff the handoff contributes zero to (GameRow) and falls
-    // through to this save instead. Approving the old prompt afterwards then
-    // starts a companion belonging to a profile the user has already left
-    // (#782).
-    //
-    // Here as well as in the switch handler because THIS is the call the
-    // renderer cannot skip: every switch saves, whether or not it called the
-    // switch. Scoped to the leaving slots, so a plain profile edit (same
-    // `activeProfileId`) cancels nothing, and a switch never touches a prompt
-    // for an app the incoming profile also enables. A switch that already
-    // cancelled them leaves nothing here to cancel twice.
-    //
-    // Matched by SLOT KEY, not path. Two slots can point at one exe (#357), so
-    // a path match would cancel the retained slot's prompt alongside the
-    // leaving one (CodeRabbit on #782). And the registry stores the path as
-    // launched while the leaving set comes from the CURRENT config, so a path
-    // edited in Settings while its prompt is unanswered would make the two
-    // disagree and the handoff outlive the switch (Codex P2 on #842).
-    //
-    // Killing a host does NOT remove its consent prompt, so the count of those
-    // killed goes to the renderer, which explains the dead dialog (#809).
-    reportStrandedConsentPrompts(cancelDepartingHandoffs(gameKey, leavingKeys))
-    notifyStoreConfigChanged({ reason: 'save-profile', keys: ['profiles'] })
-    // Republish so a tracking toggle takes effect on save rather than on the
-    // next poll (#591). Saving a profile changes which processes are surfaced
-    // at all, and the tasklist scan is the only other thing that would notice,
-    // up to 12s later on the SLOW cadence. This is also what finally gives the
-    // 'config' change reason a producer; it has been declared and unused.
-    publishRunningApps('config').catch((err) => {
-      console.error('Failed to publish running apps after a profile change:', err)
-    })
+    return commitProfileSet(gameKey, sanitizedProfileSet)
+  })
+
+  // The row's switch commits through this rather than `save-profile` (#843,
+  // #1130). It used to save the whole set it had read before
+  // `switch-profile-apps`, which can run for seconds, so an editor rename, a
+  // delete or a Settings slot shift that landed in between was overwritten by
+  // the old copy. This changes the stored `activeProfileId` and nothing else.
+  //
+  // Every reply carries the set as stored, so the row redraws from what is on
+  // disk without a second read that could race another write.
+  ipcMain.handle('set-active-profile', (_event, gameKey: unknown, profileId: unknown) => {
+    if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
+      return { success: false, reason: 'profile-missing' }
+    }
+    const storedEntry = getStoredProfiles()[gameKey]
+    const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
+    // A profile deleted after the menu was drawn gets nothing written. Falling
+    // back to another one would switch to a profile the user never picked.
+    const nextSet =
+      storedSet && hasStoredNamedProfile(gameKey, profileId)
+        ? getSanitizedProfileSet(gameKey, { ...storedSet, activeProfileId: profileId })
+        : undefined
+    if (!nextSet) {
+      return { success: false, reason: 'profile-missing', profileSet: storedSet }
+    }
+    const commit = commitProfileSet(gameKey, nextSet)
+    return { ...commit, profileSet: commit.success ? nextSet : storedSet }
   })
 
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {
     const sanitizedProfiles = getSanitizedProfileRecord(profiles)
     if (!sanitizedProfiles) return
+    // Settings never chooses an active profile, but the copy it writes back can
+    // name an old one: a switch that finished while Settings held a custom-slot
+    // removal, which stops it refreshing that copy (#843, #1131). Writing the
+    // copy's id would undo the switch, and could stop a launch or kill prompts
+    // the profile now active still needs. So the stored id wins while it still
+    // names a profile in the copy, and it is swapped in before the leaving keys
+    // below are computed from it.
+    //
+    // Nothing is refused here, unlike `save-profile`. Refusing the whole write
+    // would drop a slot removal's renumbering of every game's profiles, which
+    // has to land together with the slot change Settings saves beside it. What
+    // is left is a copy that no longer has the stored active profile at all,
+    // which is still a departure and still stops a launch in flight: rare, and
+    // the lesser harm than profiles pointing at the wrong slots.
+    keepStoredActiveProfileIds(sanitizedProfiles)
     // The same departure rule as save-profile, per game, so the two writes
     // cannot disagree about a pending prompt again (#841). A write that moves
     // no `activeProfileId`, which is what an ordinary Settings save is, leaves

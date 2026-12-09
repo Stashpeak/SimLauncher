@@ -50,6 +50,36 @@ export interface SaveSettingsResult {
   dropped: DroppedSettingsEntry[]
 }
 
+/**
+ * Main refused a profile write because it would switch away from a profile
+ * while that game's launch is still running, which used to stop the whole
+ * launch (#843). Nothing was written. `error` is a sentence for the user.
+ */
+export interface ProfileWriteLaunchActive {
+  success: false
+  reason: 'launch-active'
+  error: string
+}
+
+/**
+ * Result of a 'save-profile' call (#843). `undefined` means main dropped a
+ * malformed set without writing, which callers treat as before: as a write that
+ * went through, since there is nothing to tell the user.
+ */
+export type SaveProfileResult = { success: true } | ProfileWriteLaunchActive | undefined
+
+/**
+ * Result of a 'set-active-profile' call (#843). `profileSet` is the game's set
+ * as stored after the call, written or not, so the renderer can redraw from it
+ * without a second read. It is absent only when the game has no stored set.
+ * 'profile-missing': the profile is no longer in the stored set, so nothing was
+ * written.
+ */
+export type SetActiveProfileResult =
+  | { success: true; profileSet: unknown }
+  | (ProfileWriteLaunchActive & { profileSet: unknown })
+  | { success: false; reason: 'profile-missing'; profileSet?: unknown }
+
 export interface MigrationFlags {
   migrated: boolean
   profileUtilityOrderMigrated: boolean
@@ -318,7 +348,12 @@ export interface ElectronAPI {
   getMissingGamePaths: () => Promise<string[]>
   saveSettings: (patch: Partial<WritableSettings>) => Promise<SaveSettingsResult>
   getProfiles: () => Promise<Record<string, unknown>>
-  saveProfile: (gameKey: string, profileSet: unknown) => Promise<void>
+  saveProfile: (gameKey: string, profileSet: unknown) => Promise<SaveProfileResult>
+  /**
+   * Make `profileId` the game's active profile, changing nothing else in the
+   * stored set (#843). The row's profile switch commits through this.
+   */
+  setActiveProfile: (gameKey: string, profileId: string) => Promise<SetActiveProfileResult>
   saveProfiles: (profiles: unknown) => Promise<void>
   getMigrationFlags: () => Promise<MigrationFlags>
   setMigrationFlags: (patch: Partial<MigrationFlags>) => Promise<void>

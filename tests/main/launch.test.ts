@@ -71,6 +71,7 @@ vi.mock('../../src/main/store', () => ({
 // rule itself is pinned against the real module in profiles.test.ts.
 vi.mock('../../src/main/profiles', () => ({
   getNamedProfileLeavingKeys: () => [],
+  hasStoredNamedProfile: () => true,
   getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
     `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`,
   buildActiveProfileLaunchEntries: (gameKey: string) =>

@@ -10,6 +10,8 @@ const buildNamedProfileLaunchEntries = vi.fn()
 // The slot-membership rule lives in profiles.ts and is pinned there against the
 // real store; here it only has to say which slots leave.
 const getNamedProfileLeavingKeys = vi.fn((): string[] => [])
+// Whether the stored set still has the switch's target profile (#843).
+const hasStoredNamedProfile = vi.fn(() => true)
 // Backed by the REAL src/main/processes/state.ts implementation (assigned in
 // loadLaunchHandlers below) rather than a bare vi.fn() stub — these tests are
 // about the IPC handlers' registration/cancellation WIRING (#716: the two
@@ -101,6 +103,7 @@ async function loadLaunchHandlers() {
     buildActiveProfileLaunchEntries,
     buildNamedProfileLaunchEntries,
     getNamedProfileLeavingKeys,
+    hasStoredNamedProfile,
     getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
       `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`
   }
@@ -137,6 +140,7 @@ beforeEach(() => {
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
   getNamedProfileLeavingKeys.mockReturnValue([])
+  hasStoredNamedProfile.mockReturnValue(true)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
   killProfileApps.mockResolvedValue({
@@ -474,6 +478,36 @@ test('switch-profile-apps in the settle window is refused before anything is clo
 
   expect(killProfileApps).not.toHaveBeenCalled()
   expect(registerActiveLaunch).not.toHaveBeenCalled()
+  expect(launchProfileApps).not.toHaveBeenCalled()
+})
+
+// A target deleted after the menu was drawn (#843). The entry builder falls back
+// to the first profile for an unknown id, so the switch used to close the
+// outgoing apps and start that profile's, and the commit that follows refuses
+// the missing id: apps moved, profile unchanged, which #879 decision 5 rules out.
+test('switch-profile-apps to a profile that no longer exists is refused before anything is closed', async () => {
+  const handlers = await loadLaunchHandlers()
+  const utilA = { key: 'customapp1', path: 'C:/Tools/UtilA.exe' }
+  const utilB = { key: 'customapp2', path: 'C:/Tools/UtilB.exe' }
+  buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
+    profileId === 'p-from' ? [GAME_ENTRY, utilA] : [GAME_ENTRY, utilB]
+  )
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'utila.exe']),
+    succeeded: true
+  })
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
+  hasStoredNamedProfile.mockImplementation(
+    ((_gameKey: string, profileId: string) => profileId !== 'p-to') as () => boolean
+  )
+
+  await expect(
+    handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toMatchObject({ success: false, error: expect.stringContaining('no longer exists') })
+
+  expect(hasStoredNamedProfile).toHaveBeenCalledWith('iracing', 'p-to')
+  expect(registerActiveLaunch).not.toHaveBeenCalled()
+  expect(killProfileApps).not.toHaveBeenCalled()
   expect(launchProfileApps).not.toHaveBeenCalled()
 })
 
