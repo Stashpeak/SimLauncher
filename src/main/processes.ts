@@ -8,9 +8,9 @@ export {
 } from './processes/running'
 export {
   abortActiveLaunches,
+  cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
   dismissAppIcon,
-  drainStrandedConsentPrompts,
   hasOtherActiveLaunchControllers,
   registerActiveLaunch,
   unregisterActiveLaunch

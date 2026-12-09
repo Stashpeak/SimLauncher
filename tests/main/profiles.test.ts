@@ -41,6 +41,7 @@ import {
   buildActiveProfileLaunchEntries,
   buildNamedProfileLaunchEntries,
   getActiveStoredProfile,
+  getNamedProfileLeavingKeys,
   getProfileLaunchEntryId,
   getProfileTrackablePaths,
   resolveActiveProfile,
@@ -342,4 +343,34 @@ test('the arguments are not part of a launch entry identity (#861)', () => {
   expect(
     getProfileLaunchEntryId({ key: 'iracing', path: 'C:/Games/iRacingUI.exe', args: '+XR' })
   ).toBe(getProfileLaunchEntryId({ key: 'iracing', path: 'C:/Games/iRacingUI.exe' }))
+})
+
+// #873: the switch handler cancels the leaving slots' prompts before the store
+// knows which profile is active, so it names both profiles. Slot membership,
+// not launch entries: a slot whose path was cleared builds no entry, yet its
+// prompt still belongs to the profile being left (CodeRabbit on #1128).
+test('getNamedProfileLeavingKeys names the slots only the outgoing profile enables', () => {
+  storeData.appPaths = { simhub: 'C:/Tools/SimHub.exe' }
+  storeData.customSlots = 1
+  storeData.profiles = {
+    iracing: {
+      activeProfileId: 'quiet',
+      profiles: [
+        {
+          id: 'quiet',
+          name: 'Quiet',
+          utilities: [
+            { id: 'simhub', enabled: true },
+            // No path configured any more, and still leaving.
+            { id: 'customapp1', enabled: true }
+          ]
+        },
+        { id: 'loud', name: 'Loud', utilities: [{ id: 'simhub', enabled: true }] }
+      ]
+    }
+  }
+
+  expect(getNamedProfileLeavingKeys('iracing', 'quiet', 'loud')).toEqual(['customapp1'])
+  expect(getNamedProfileLeavingKeys('iracing', 'loud', 'quiet')).toEqual([])
+  expect(getNamedProfileLeavingKeys('iracing', 'quiet', 'quiet')).toEqual([])
 })

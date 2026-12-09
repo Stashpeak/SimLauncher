@@ -70,8 +70,8 @@ async function loadConfigModule(gamePaths: Record<string, unknown>) {
   vi.doMock('../../src/main/processes', () => ({
     publishRunningApps: vi.fn(async () => {}),
     abortActiveLaunches: vi.fn(),
-    cancelPendingElevatedHandoffs: vi.fn(),
-    drainStrandedConsentPrompts: vi.fn(() => 0)
+    cancelDepartingHandoffs: vi.fn(() => 0),
+    cancelPendingElevatedHandoffs: vi.fn(() => 0)
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({

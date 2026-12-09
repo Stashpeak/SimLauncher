@@ -70,6 +70,7 @@ vi.mock('../../src/main/store', () => ({
 // is wired to an identity function, not that the identity rule is right. The
 // rule itself is pinned against the real module in profiles.test.ts.
 vi.mock('../../src/main/profiles', () => ({
+  getNamedProfileLeavingKeys: () => [],
   getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
     `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`,
   buildActiveProfileLaunchEntries: (gameKey: string) =>
@@ -120,6 +121,7 @@ vi.mock('../../src/main/processes', async () => {
     unsubscribeRunningApps: vi.fn(),
     registerActiveLaunch: state.registerActiveLaunch,
     unregisterActiveLaunch: state.unregisterActiveLaunch,
+    cancelDepartingHandoffs: state.cancelDepartingHandoffs,
     // These tests never simulate a concurrent in-flight launch, so the
     // handlers' eviction guard (#716 review finding) always passes. The
     // registry half of the gate reads the real (empty-at-handler-entry)

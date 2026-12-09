@@ -5,7 +5,7 @@ import fs from 'fs'
 import { getHighestReferencedCustomSlot } from '../../shared/domain/slots'
 import { getConfigFileDefaultPath, rememberConfigFile } from '../dialogFolders'
 import { migrateProfilesToNamedSets } from '../migrator'
-import { getProfileSwitchLeavingKeys, isStoredProfileSet } from '../profiles'
+import { getProfileSwitchLeavingKeys, isStoredProfileSet, type StoredProfileSet } from '../profiles'
 import {
   CONFIG_FILE_NAME,
   KNOWN_GAME_KEYS,
@@ -29,8 +29,8 @@ import { isRecord, isValidExePath } from '../utils'
 import { buildImportPreviewSummary } from './importPreview'
 import {
   abortActiveLaunches,
+  cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
-  drainStrandedConsentPrompts,
   publishRunningApps
 } from '../processes'
 import { applyTrayVisibility } from '../tray'
@@ -158,14 +158,12 @@ function applySanitizedConfig(supportedConfig: Record<string, unknown>) {
     // restores the old config, and cancelling a prompt that is still valid for
     // the restored config would be the worse mistake.
     //
-    // Both mechanisms, for the same reason the switch needs both: a handoff
-    // younger than the grace window is not in the registry yet, so the abort
-    // signal is the only thing that reaches it. Unscoped here, unlike the
-    // switch's per-game abort, because an import replaces every game's config at
-    // once (CodeRabbit on #842).
+    // Every game's sequence stops and every pending host dies, game exes and
+    // untracked profiles included, because an import replaces every game's
+    // config at once (CodeRabbit on #842). The abort alone would kill nothing:
+    // it only stops the sequences (#873).
     abortActiveLaunches()
-    cancelPendingElevatedHandoffs()
-    reportStrandedConsentPrompts(drainStrandedConsentPrompts())
+    reportStrandedConsentPrompts(cancelPendingElevatedHandoffs())
     notifyStoreConfigChanged({ reason: 'import-config', keys: ['*'] })
     // An import replaces every profile, so it can turn tracking on or off for
     // any of them (#591). Both branches publish, because a rollback restores a
@@ -256,7 +254,7 @@ function getSanitizedProfileRecord(profiles: unknown) {
     return undefined
   }
 
-  const safeProfiles: Record<string, unknown> = {}
+  const safeProfiles: Record<string, StoredProfileSet> = {}
 
   Object.entries(profiles).forEach(([gameKey, profileSet]) => {
     const sanitizedProfileSet = getSanitizedProfileSet(gameKey, profileSet)
@@ -494,68 +492,30 @@ export function registerConfigHandlers(): void {
     profiles[gameKey] = sanitizedProfileSet
     store.set('profiles', profiles)
     // A pending UAC handoff has never started, so it is in no tasklist snapshot,
-    // so `switch-profile-apps` can never see it: it decides what to stop from
-    // exactly such a snapshot and only calls the kill path when that set is
-    // non-empty. Worse, the renderer often does not reach that handler at all,
-    // because it gates the whole IPC on a diff the handoff contributes zero to
-    // (GameRow) and falls through to this save instead. Approving the old prompt
-    // afterwards then starts a companion belonging to a profile the user has
-    // already left (#782).
+    // so `switch-profile-apps` can never see it through its kill phase. And the
+    // renderer often does not reach that handler at all, because it gates the
+    // whole IPC on a diff the handoff contributes zero to (GameRow) and falls
+    // through to this save instead. Approving the old prompt afterwards then
+    // starts a companion belonging to a profile the user has already left
+    // (#782).
     //
-    // Here rather than in the switch handler because THIS is the call the
-    // renderer cannot skip: every switch saves, whether or not it stops
-    // anything. Scoped to the leaving paths, so a plain profile edit (same
+    // Here as well as in the switch handler because THIS is the call the
+    // renderer cannot skip: every switch saves, whether or not it called the
+    // switch. Scoped to the leaving slots, so a plain profile edit (same
     // `activeProfileId`) cancels nothing, and a switch never touches a prompt
-    // for an app the incoming profile also enables.
-    let strandedConsentPrompts = 0
-    if (leavingKeys.length > 0) {
-      // A pending handoff is reachable through TWO different mechanisms
-      // depending on its age, and this switch has to use both.
-      //
-      // Before the grace window expires the handoff is not in the registry at
-      // all: `spawn.ts` only registers it when the timer fires, so until then
-      // the abort signal is the only handle on it. That is the whole first ten
-      // seconds of an unanswered prompt, and it is reachable because the row
-      // only blocks switching when `isRunning && isLaunchBlocked` and an app
-      // parked on a UAC prompt has started nothing, so `isRunning` is false
-      // (Codex P1 on #842).
-      //
-      // `killProfileApps` already aborts on the way in, which is why the switch
-      // was covered whenever it stopped something. This save is exactly the path
-      // that skips the kill: a handoff contributes nothing to the tasklist diff
-      // the renderer gates that IPC on. Without this line the save was doing
-      // half of what the kill does, and the surviving half of #782 was simply
-      // the faster user.
-      //
-      // Whole-game rather than per-entry, matching `killProfileApps`: the
-      // sequence in flight belongs to the profile being left, and the user has
-      // left it.
-      abortActiveLaunches(gameKey)
-      // And the post-grace half, from the registry. Matched by SLOT KEY.
-      //
-      // Two slots can point at one exe (#357), so a path match would cancel the
-      // retained slot's prompt alongside the leaving one, which is the
-      // over-cancel this fix exists to remove (CodeRabbit on #782). Including
-      // the path as well then breaks it the other way: the registry stores the
-      // path as launched, while `leavingEntries` is rebuilt from the CURRENT
-      // `appPaths`, so changing that slot's exe in Settings while its prompt is
-      // unanswered makes the two disagree and the handoff outlives the switch
-      // (Codex P2 on #842). The slot key is the only part that does not move.
-      const leaving = new Set(leavingKeys)
-      cancelPendingElevatedHandoffs(
-        gameKey,
-        (handoff) => handoff.appKey !== undefined && leaving.has(handoff.appKey)
-      )
-      // Killing the host does NOT remove the consent prompt, so every cancel
-      // above leaves a dialog on screen that now does nothing (#809). The count
-      // is a single module-level scalar drained by whoever reports it, so this
-      // has to drain it here for two separate reasons: the user is never told
-      // otherwise, AND the stale count would be picked up by the next kill,
-      // including one for a completely different game, which would attribute
-      // the warning to an operation that stranded nothing (Codex P2 on #782).
-      strandedConsentPrompts = drainStrandedConsentPrompts()
-    }
-    reportStrandedConsentPrompts(strandedConsentPrompts)
+    // for an app the incoming profile also enables. A switch that already
+    // cancelled them leaves nothing here to cancel twice.
+    //
+    // Matched by SLOT KEY, not path. Two slots can point at one exe (#357), so
+    // a path match would cancel the retained slot's prompt alongside the
+    // leaving one (CodeRabbit on #782). And the registry stores the path as
+    // launched while the leaving set comes from the CURRENT config, so a path
+    // edited in Settings while its prompt is unanswered would make the two
+    // disagree and the handoff outlive the switch (Codex P2 on #842).
+    //
+    // Killing a host does NOT remove its consent prompt, so the count of those
+    // killed goes to the renderer, which explains the dead dialog (#809).
+    reportStrandedConsentPrompts(cancelDepartingHandoffs(gameKey, leavingKeys))
     notifyStoreConfigChanged({ reason: 'save-profile', keys: ['profiles'] })
     // Republish so a tracking toggle takes effect on save rather than on the
     // next poll (#591). Saving a profile changes which processes are surfaced
@@ -570,7 +530,22 @@ export function registerConfigHandlers(): void {
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {
     const sanitizedProfiles = getSanitizedProfileRecord(profiles)
     if (!sanitizedProfiles) return
+    // The same departure rule as save-profile, per game, so the two writes
+    // cannot disagree about a pending prompt again (#841). A write that moves
+    // no `activeProfileId`, which is what an ordinary Settings save is, leaves
+    // nothing leaving and cancels nothing. Computed before the write, for the
+    // same reason as there.
+    const leavingByGame = Object.entries(sanitizedProfiles).map(
+      ([gameKey, profileSet]) =>
+        [gameKey, getProfileSwitchLeavingKeys(gameKey, profileSet)] as const
+    )
     store.set('profiles', sanitizedProfiles)
+    reportStrandedConsentPrompts(
+      leavingByGame.reduce(
+        (killed, [gameKey, leavingKeys]) => killed + cancelDepartingHandoffs(gameKey, leavingKeys),
+        0
+      )
+    )
     notifyStoreConfigChanged({ reason: 'save-profiles', keys: ['profiles'] })
     // Same reason as save-profile above: this is the bulk write, so it can
     // change tracking for several games at once.

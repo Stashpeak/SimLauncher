@@ -29,10 +29,11 @@ import {
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
 import {
   adoptedCompanionOwners,
+  confirmClaimedStart,
   consumeProcessNameMismatchWarningSuppression,
-  noteStrandedConsentPrompt,
   hasOtherActiveLaunchControllers,
   hasPendingElevatedHandoffForPath,
+  isLaunchAwaitingElevation,
   processNameMismatchWarnings,
   registerActiveLaunch,
   registerPendingElevatedHandoff,
@@ -76,12 +77,13 @@ let launchBlockedUntil = 0
 // Exported for unit tests only — not part of the processes barrel surface.
 export const ELEVATED_HANDOFF_MAX_WAIT_MS = 10000
 
-// True outcomes of elevated handoffs that settled AFTER their grace timer had
-// already resolved the promise as `elevated` (#675). The awaited value cannot be
-// corrected once it is out, so without this the sequence summary would keep
-// telling the user an app "started with administrator permission and cannot be
-// closed" even when the abort killed the host and nothing survived, or when the
-// user denied the prompt (Codex P2 on #779).
+// True outcomes of elevated handoffs that settled AFTER the sequence stopped
+// waiting and resolved the promise as `elevated`: the grace timer (#675), an
+// abort or a cancel (#873). The awaited value cannot be corrected once it is
+// out, so without this the sequence summary would keep telling the user an app
+// "started with administrator permission and cannot be closed" even when a
+// cancel killed the host and nothing survived, or when the user denied the
+// prompt (Codex P2 on #779).
 //
 // Keyed by a per-handoff id, NOT by appPath, for two independent reasons
 // (both CodeRabbit Majors on #779):
@@ -96,6 +98,9 @@ export const ELEVATED_HANDOFF_MAX_WAIT_MS = 10000
 let launchRunId = 0
 let elevatedHandoffSeq = 0
 const lateElevatedOutcomes = new Map<number, LateElevatedOutcome>()
+// Normalized path -> the run that last set out to START it, i.e. the start a
+// claim on that path rests on (#853, #873). See retireLateOutcome.
+const claimRunByPath = new Map<string, number>()
 
 function nextElevatedHandoffId(): number {
   elevatedHandoffSeq += 1
@@ -106,8 +111,9 @@ function nextElevatedHandoffId(): number {
  * Drop this profile's claim on an app that turned out never to have started.
  *
  * Only an UNOBSERVED claim, and only this profile's: one the poll has already
- * confirmed is a fact about a live process, not a prediction that turned out
- * wrong, and another profile's is not ours to withdraw.
+ * confirmed, or whose elevated start Windows reported as done, is a fact about
+ * a live process, not a prediction that turned out wrong, and another
+ * profile's is not ours to withdraw.
  *
  * A pending claim never expires by design (`adoptedCompanionOwners`), so every
  * way a launch can end without starting something has to say so, or the claim
@@ -127,7 +133,7 @@ function withdrawUnobservedClaim(appPath: string, gameKey: string | undefined): 
   }
   const claimKey = normalizePathForComparison(appPath)
   const claim = adoptedCompanionOwners.get(claimKey)
-  if (claim?.gameKey === gameKey && !claim.seenRunning) {
+  if (claim?.gameKey === gameKey && !claim.seenRunning && !claim.startConfirmed) {
     adoptedCompanionOwners.delete(claimKey)
   }
 }
@@ -142,6 +148,31 @@ function recordLateElevatedOutcome(
   }
   lateElevatedOutcomes.set(handoffId, outcome)
   return true
+}
+
+/**
+ * A handoff that settled after its sequence stopped waiting started nothing:
+ * record that for its own run's summary, and retire the claim it backed.
+ *
+ * Two different gates, because they protect two different things. The summary
+ * write keeps the run-id check (#779): a later sequence's summary must never be
+ * coloured by an older prompt. The claim asks which run set out to START this
+ * path. It used to be the same run-id check, which was right while a later run
+ * always started its own copy: an old denial must not delete the claim a newer
+ * start depends on (#853). Since #873 a later launch can instead leave the
+ * slot to the prompt still open, and then that prompt's denial is the only
+ * thing that can ever retire the claim, which otherwise never expires.
+ */
+function retireLateOutcome(
+  runId: number,
+  handoffId: number,
+  outcome: LateElevatedOutcome,
+  gameKey: string | undefined
+): void {
+  recordLateElevatedOutcome(runId, handoffId, outcome)
+  if (claimRunByPath.get(normalizePathForComparison(outcome.appPath)) === runId) {
+    withdrawUnobservedClaim(outcome.appPath, gameKey)
+  }
 }
 
 /**
@@ -300,14 +331,15 @@ export async function launchProfileApps(
     // guarded start would refuse to start anything now anyway — but the early
     // returns below would otherwise answer a Close Apps with a plain
     // success/error that contradicts it, so the cancellation is named here.
+    const cancelledBeforeAnyStart = (): LaunchResult => ({
+      success: false,
+      cancelled: true,
+      message: 'Launch cancelled: closed apps instead.',
+      launchedCount: 0,
+      skipped
+    })
     if (launchController.signal.aborted) {
-      return {
-        success: false,
-        cancelled: true,
-        message: 'Launch cancelled: closed apps instead.',
-        launchedCount: 0,
-        skipped
-      }
+      return cancelledBeforeAnyStart()
     }
 
     if (validApps.length === 0) {
@@ -333,8 +365,22 @@ export async function launchProfileApps(
       processNames,
       validApps.map((entry) => entry.path)
     )
-    const appsToLaunch = validApps.filter((entry) => !runningPaths.has(entry.path))
-    const skippedCount = validApps.length - appsToLaunch.length
+    const notRunning = validApps.filter((entry) => !runningPaths.has(entry.path))
+    // An app behind an unanswered prompt is in no tasklist, so it reads as not
+    // running, and starting it again raised a second consent prompt for the
+    // same launch (#873). Launch, Relaunch missing and the switch all pass
+    // through here. Still claimed below: the first prompt may yet start it.
+    const awaitingEarlierPrompt = (entry: ProfileLaunchEntry) =>
+      isLaunchAwaitingElevation(gameKey, entry.key, entry.path)
+    const appsToLaunch = notRunning.filter((entry) => !awaitingEarlierPrompt(entry))
+    const awaitingEntries = notRunning.filter(awaitingEarlierPrompt)
+    const skippedCount = validApps.length - notRunning.length
+    // The run that will START each of these, which is what backs its claim
+    // below. Entries left to an earlier prompt are not recorded: that prompt's
+    // own outcome is what decides their claim (see retireLateOutcome).
+    appsToLaunch.forEach((entry) =>
+      claimRunByPath.set(normalizePathForComparison(entry.path), launchRunId)
+    )
     // The game is among those entries whenever the profile launches it, and it
     // used to be counted as one more app in the summary (#897). Identified by
     // key, the identity the renderer's skip warning resolves names by, which
@@ -397,6 +443,13 @@ export async function launchProfileApps(
     }
 
     if (appsToLaunch.length === 0) {
+      // Asked again, because the path scan above awaits. A Close Apps landing
+      // in it used to be reported by the loop, which a slot still behind its
+      // prompt reached; that slot is filtered out now, so nothing else would
+      // say this launch was cancelled (CodeRabbit on #1128).
+      if (launchController.signal.aborted) {
+        return cancelledBeforeAnyStart()
+      }
       return {
         success: true,
         // Two different meanings of "skipped" meet here (see LaunchResult):
@@ -405,7 +458,12 @@ export async function launchProfileApps(
         // warning the renderer concatenates onto this very string (#739) — one
         // sentence names an app that could not be found, the next claims they
         // are all running.
-        message: buildNothingToLaunchMessage(skippedCount, skipped.length, skippedGameName),
+        message: buildNothingToLaunchMessage(
+          skippedCount,
+          skipped.length,
+          skippedGameName,
+          awaitingEntries.length
+        ),
         launchedCount: 0,
         skippedCount,
         skipped
@@ -657,7 +715,10 @@ export async function launchProfileApps(
       message: buildLaunchSummaryMessage(launchedCount, skippedCount, skipped.length, {
         skippedGameName,
         startedGameName,
-        awaitingElevationCount
+        awaitingElevationCount,
+        // Recounted, not carried over: the user may have answered that earlier
+        // prompt while this sequence ran (CodeRabbit on #1128).
+        alreadyAwaitingCount: awaitingEntries.filter(awaitingEarlierPrompt).length
       }),
       warning: elevatedWarning,
       launchedCount,
@@ -915,129 +976,58 @@ function launchElevated(
       ? `${path.basename(appPath)} requested administrator permission. SimLauncher will detect when it's running but cannot close it from here.`
       : `${path.basename(appPath)} requested administrator permission. Process tracking is off for this profile, so SimLauncher will not detect or close it.`
 
-    // A kill (Close Apps) can land while the UAC handoff is still pending —
-    // the consent prompt sits on screen until the user answers it, so this
-    // window is wide (#670 Codex P2). Killing the PowerShell host is a best
-    // effort to stop the pending Start-Process from proceeding, and it
-    // unblocks the launch sequence immediately instead of leaving it parked
-    // until the user answers a prompt they no longer want.
+    // Cleared by the execFile callback, i.e. once the host has exited. Until
+    // then the consent prompt may still be on screen and answering it Yes
+    // still starts the app.
     let handoffPending = true
-    /**
-     * Killing the host does not remove the consent prompt, so whoever reports
-     * the cancellation has to explain the dialog left behind (#809). Noted here
-     * rather than at the caller because this is the moment we know a prompt was
-     * pending, which also covers the window before the grace timer, where the
-     * pending-handoff registry is still empty.
-     *
-     * Once per handoff, deliberately. A Close Apps arriving after the grace
-     * window reaches the SAME handoff through both mechanisms, the abort signal
-     * and the registry, and without this guard one prompt gets counted twice
-     * and described in the plural.
-     */
-    let strandedPromptNoted = false
-    const noteStrandedPromptOnce = () => {
-      if (!strandedPromptNoted) {
-        strandedPromptNoted = true
-        noteStrandedConsentPrompt()
-      }
-    }
-    // `child` is null only when the abort beat the host's start, and that path
-    // returns below without arming the timer or attaching this listener — so
-    // the optional call here and in the timer's cancel is never the reason
-    // nothing gets killed. It is declared above the start because the callback
-    // execFile is given references it, and that callback can fire synchronously.
-    const onAbort = () => {
-      if (handoffPending) {
-        noteHandoffCancelled()
-        noteStrandedPromptOnce()
-        child?.kill()
-      }
-    }
-
-    // Never let an unanswered UAC prompt hold the launch loop (and the global
-    // single-flight guard) for the full ~120s consent timeout (#675). After a
-    // bounded grace window, report the handoff optimistically as `elevated` and
-    // let the sequence continue. The PowerShell host is deliberately left alive
-    // so a late approval still starts the app, and tasklist reconciliation
-    // reflects the true running state either way. resolve() is idempotent, so
-    // the eventual callback below cannot un-settle the promise; abort still
-    // kills the host because handoffPending stays true until it settles.
-    //
-    // The callback's real outcome is NOT discarded, though: once this timer has
-    // fired, it is recorded in lateElevatedOutcomes so the sequence summary can
-    // correct what it tells the user (#779). `timedOut` is the switch.
     // Captured at handoff creation, not read at callback time: by the time a
     // stalled host finally answers, launchRunId may already belong to a later
     // sequence, and that is precisely the write we must drop.
     const handoffRunId = launchRunId
     const handoffId = nextElevatedHandoffId()
-    let timedOut = false
-    // Set by cancelPendingElevatedHandoffs, i.e. a Close Apps that arrives after
-    // the sequence already ended. The abort signal cannot cover that window: its
-    // controller is unregistered once launchProfileApps returns.
+    /**
+     * The sequence stopped waiting for this prompt and was told `elevated`,
+     * unconfirmed. What the host does afterwards is recorded in
+     * lateElevatedOutcomes so the summary can correct what it says (#779).
+     */
+    let stoppedWaiting = false
+    // Set by the registry's cancel, the only thing that kills the host (#873).
     let cancelledByKill = false
     /**
      * Record the cancellation at KILL-REQUEST time, not from the execFile
      * callback. `child.kill()` only signals the PowerShell host; its callback
      * fires on process exit, which in production is asynchronous. The launch
-     * loop resumes on that same abort and can build its summary before the
-     * callback ever runs — and a summary built without this record sees
-     * `unknown`, so it hedges that an app SimLauncher itself just killed "may
-     * have started with administrator permission" (#779 Codex P2). The test
-     * mock fired its callback synchronously from kill(), which hid the race.
-     *
-     * A no-op before the grace timer fires: until then the promise is unsettled,
-     * so the callback still reports `cancelled` through the normal channel.
+     * loop resumes on the abort that usually comes with a kill and can build its
+     * summary before the callback ever runs, and a summary built without this
+     * record sees `unknown`, so it hedges that an app SimLauncher itself just
+     * killed "may have started with administrator permission" (#779 Codex P2).
+     * The test mock fired its callback synchronously from kill(), which hid the
+     * race.
      */
     const noteHandoffCancelled = (): void => {
-      if (timedOut) {
+      if (stoppedWaiting) {
         // The sequence's own withdrawal pass has already run by now: it happens
-        // when the summary is built, and `timedOut` means the promise settled
-        // before this truth arrived (#853). Gated on the outcome APPLYING: a
-        // callback from an abandoned earlier run is ignored by the recorder and
-        // must not withdraw the CURRENT run's claim for the same path either,
-        // which is the #779 cross-run hazard one rung along.
-        if (recordLateElevatedOutcome(handoffRunId, handoffId, { appPath, outcome: 'cancelled' })) {
-          withdrawUnobservedClaim(appPath, gameKey)
-        }
+        // when the summary is built, and `stoppedWaiting` means the promise
+        // settled before this truth arrived (#853).
+        retireLateOutcome(handoffRunId, handoffId, { appPath, outcome: 'cancelled' }, gameKey)
       }
     }
-    const handoffTimer = setTimeout(() => {
-      timedOut = true
-      // The sequence is about to move on without this handoff, and its
-      // controller will be unregistered when the sequence ends. Register the
-      // still-live host so a later Close Apps can still reach it (#779 Codex
-      // P1), otherwise approving the prompt afterwards would start the app the
-      // user just asked to close.
-      //
-      // A fire-and-forget profile (#591) is registered too, and used NOT to be.
-      // The old reasoning was that this registry had exactly one consumer, the
-      // kill paths, so registering here would let a global Close Apps kill the
-      // host of an app the user opted out of us managing. #782 gave it two more
-      // consumers, the profile switch and the config import, and those want the
-      // opposite: leaving a profile should cancel its pending prompt whether or
-      // not its apps were going to be tracked (Codex P2 on #842). The exclusion
-      // now lives in `killLaunchedApps`, the only consumer that needs it, and it
-      // reads the CURRENT profile rather than anything recorded here: tracking
-      // can be toggled either way while a prompt sits unanswered.
-      registerPendingElevatedHandoff(handoffId, {
-        gameKey,
-        // A pending handoff has never started, so it has no image name in any
-        // tasklist snapshot: this is the only handle anything downstream gets on
-        // which app it belongs to (#782). The SLOT key, because two slots can
-        // share an exe (#357) and because the path recorded here is a launch-time
-        // snapshot the caller's current `appPaths` may no longer agree with.
-        appKey,
-        appPath,
-        cancel: () => {
-          cancelledByKill = true
-          noteHandoffCancelled()
-          // Same reason as onAbort (#809), and the same guard: mid-sequence
-          // both this and the abort fire for this one handoff.
-          noteStrandedPromptOnce()
-          child?.kill()
-        }
-      })
+    /**
+     * Stop holding the launch loop, and with it the global single-flight
+     * guard, on this prompt. Three things end the wait and all three end it the
+     * same way, so no caller has to abort and cancel in a particular order:
+     *  - the grace window (#675), because an unanswered prompt must not park the
+     *    chain for the full ~120s consent timeout;
+     *  - an abort, because the sequence is being stopped, which is not a
+     *    decision about this host (#873);
+     *  - a cancel, because the host is gone and the late outcome says so.
+     * The host is left alone, so a late approval still starts the app unless
+     * something cancels it. resolve() is idempotent, so the eventual callback
+     * cannot un-settle the promise.
+     */
+    const stopWaiting = (): void => {
+      stoppedWaiting = true
+      clearTimeout(handoffTimer)
       resolve({
         status: 'elevated',
         appPath,
@@ -1045,7 +1035,15 @@ function launchElevated(
         confirmed: false,
         handoffId
       })
-    }, ELEVATED_HANDOFF_MAX_WAIT_MS)
+    }
+    // Only while the host is pending: once its callback ran, the promise holds
+    // the real outcome. Attached below, after the host exists.
+    const onAbort = () => {
+      if (handoffPending) {
+        stopWaiting()
+      }
+    }
+    const handoffTimer = setTimeout(stopWaiting, ELEVATED_HANDOFF_MAX_WAIT_MS)
 
     const child = execFileUnlessAborted(
       signal,
@@ -1063,23 +1061,12 @@ function launchElevated(
         unregisterPendingElevatedHandoff(handoffId)
         signal?.removeEventListener('abort', onAbort)
         if (error) {
-          // An error after the abort is the expected shape of a cancelled
-          // handoff (our own host kill, or the user denying a prompt they no
-          // longer want) — report cancelled, and don't log it as a failure.
-          // `cancelledByKill` covers the same thing for a Close Apps that landed
-          // after the sequence ended, when the abort signal is no longer wired.
-          if (signal?.aborted || cancelledByKill) {
-            if (timedOut) {
-              if (
-                recordLateElevatedOutcome(handoffRunId, handoffId, {
-                  appPath,
-                  outcome: 'cancelled'
-                })
-              ) {
-                withdrawUnobservedClaim(appPath, gameKey)
-              }
-            }
-            resolve({ status: 'cancelled', appPath })
+          // Our own kill. The cancel already settled the promise and recorded
+          // the outcome at kill-request time, so this is the host's exit
+          // catching up. A denial after an ABORT is not this: the abort only
+          // stopped waiting, the prompt was still live, and the user answering
+          // No to it is reported below as what it is (#873).
+          if (cancelledByKill) {
             return
           }
           // Never claim a declined UAC prompt (#953 measured error.code === 1
@@ -1101,29 +1088,26 @@ function launchElevated(
             'launch',
             `${gameKey ? `[${gameKey}] ` : ''}Error launching ${appPath} as administrator${code ? ` (${code})` : ''}`
           )
-          if (timedOut) {
-            if (
-              recordLateElevatedOutcome(handoffRunId, handoffId, {
-                appPath,
-                outcome: 'failed',
-                error: sentence,
-                reason
-              })
-            ) {
-              withdrawUnobservedClaim(appPath, gameKey)
-            }
+          if (stoppedWaiting) {
+            retireLateOutcome(
+              handoffRunId,
+              handoffId,
+              { appPath, outcome: 'failed', error: sentence, reason },
+              gameKey
+            )
           }
           resolve({ status: 'failed', appPath, error: sentence, reason })
           return
         }
 
         // Success is reported truthfully even when an abort landed mid-handoff
-        // (the user accepted the prompt before the host kill took effect): the
-        // elevated app IS running and the kill cannot close it — the sequence's
+        // (the user accepted the prompt, or no cancel reached the host): the
+        // elevated app IS running and the kill cannot close it. The sequence's
         // cancellation message names it rather than implying it was closed.
-        if (timedOut) {
+        if (stoppedWaiting) {
           recordLateElevatedOutcome(handoffRunId, handoffId, { appPath, outcome: 'elevated' })
         }
+        confirmClaimedStart(appPath, gameKey)
         resolve({
           status: 'elevated',
           appPath,
@@ -1145,6 +1129,44 @@ function launchElevated(
       return
     }
 
+    // Registered the moment the host exists, not when the grace window expires,
+    // so Close Apps and a profile switch reach a prompt of any age by their own
+    // rule (#873). Skipped when the callback already ran, which it can do
+    // synchronously: a settled host must leave no entry behind.
+    //
+    // A fire-and-forget profile (#591) is registered too, and used NOT to be.
+    // The old reasoning was that this registry had exactly one consumer, the
+    // kill paths, so registering here would let a global Close Apps kill the
+    // host of an app the user opted out of us managing. #782 gave it two more
+    // consumers, the profile switch and the config import, and those want the
+    // opposite: leaving a profile should cancel its pending prompt whether or
+    // not its apps were going to be tracked (Codex P2 on #842). The exclusion
+    // lives in `killLaunchedApps`, the only consumer that needs it, and it reads
+    // the CURRENT profile rather than anything recorded here: tracking can be
+    // toggled either way while a prompt sits unanswered.
+    if (handoffPending) {
+      registerPendingElevatedHandoff(handoffId, {
+        gameKey,
+        // A pending handoff has never started, so it has no image name in any
+        // tasklist snapshot: this is the only handle anything downstream gets on
+        // which app it belongs to (#782). The SLOT key, because two slots can
+        // share an exe (#357) and because the path recorded here is a launch-time
+        // snapshot the caller's current `appPaths` may no longer agree with.
+        appKey,
+        appPath,
+        cancel: () => {
+          // False when the host already exited and its callback has not run
+          // yet: nothing was killed, so nothing is stranded or cancelled, and
+          // the callback will report what really happened.
+          cancelledByKill = child.kill()
+          if (cancelledByKill) {
+            stopWaiting()
+            noteHandoffCancelled()
+          }
+          return cancelledByKill
+        }
+      })
+    }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
