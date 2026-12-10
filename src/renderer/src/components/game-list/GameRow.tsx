@@ -24,8 +24,7 @@ import { usePendingNewProfile } from '../../hooks/usePendingNewProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
 import { useEditorHandOff } from '../../hooks/useEditorHandOff'
 import {
-  describeLaunchRefusal,
-  toRowLaunchState,
+  describeProfileChangeRefusal,
   type LaunchLockHandle,
   type RowLaunchState
 } from '../../hooks/useLaunchBlock'
@@ -165,10 +164,11 @@ export function GameRow({
   // a delete, because deleting the active profile makes another one active and
   // is a switch too (#843). One helper, so the two cannot drift apart. Read from
   // the lock as it is now rather than from the rendered prop, so it is right
-  // whenever it is asked.
+  // whenever it is asked. With nothing running, only this game's own lock
+  // refuses (#875 decision 9, item 4).
   const getLaunchRefusal = useCallback(
-    () => describeLaunchRefusal(toRowLaunchState(launchLock.read(), game.key), game.name),
-    [launchLock, game.key, game.name]
+    () => describeProfileChangeRefusal(launchLock.read(), game.key, game.name, isRunning),
+    [launchLock, game.key, game.name, isRunning]
   )
 
   // The open editor's question about its unsaved edits, registered by the
@@ -404,7 +404,10 @@ export function GameRow({
       // guard never runs. A launch starting during either await would otherwise
       // arrive here unopposed. Main refuses the commit while this game launches
       // (#843), but not during another game's launch or the settle window, which
-      // this check covers.
+      // this check covers for a running row. A bare save from a row with nothing
+      // running is refused only by this game's own lock (#875 decision 9, item
+      // 4), and `isRunning` is the path this switch took, not the row as it is
+      // now: a bare save stays one if the row starts running meanwhile.
       //
       // Bailing here can leave a switch half applied, when `switchProfileApps`
       // succeeded and a launch began during the refresh that follows it. That
@@ -418,7 +421,7 @@ export function GameRow({
       const lateRefusal =
         lockNow.runId === ownLaunchRunId
           ? null
-          : describeLaunchRefusal(toRowLaunchState(lockNow, game.key), game.name)
+          : describeProfileChangeRefusal(lockNow, game.key, game.name, isRunning)
       if (lateRefusal) {
         notify(lateRefusal, 'warn')
         return
