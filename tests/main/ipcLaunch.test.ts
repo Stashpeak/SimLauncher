@@ -196,14 +196,14 @@ beforeEach(() => {
   hasStoredNamedProfile.mockReturnValue(true)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
-  // Acts on every entry it is given, as the kill does when each runs at its own
-  // image name (#879 names only what the kill acted on).
+  // Closes every entry it is given, as the kill does when each runs at its own
+  // image name (#879 names only what the kill closed).
   killProfileApps.mockImplementation(async (_gameKey: string, entries: { path: string }[]) => ({
     success: true,
     closedCount: entries.length,
     failedCount: 0,
     failures: [],
-    attemptedPaths: entries.map((entry) => entry.path)
+    closedPaths: entries.map((entry) => entry.path)
   }))
 })
 
@@ -1412,10 +1412,10 @@ test('an app the switch could not close is named, and not among the closed (#879
   })
 })
 
-// Break-it review of #879: the kill acts on one path per image name, so a
-// second same-named exe at another path gets no attempt and stays running.
-// Calling it closed would be false, so only paths the kill acted on are named.
-test('only apps the kill acted on are named as closed (#879)', async () => {
+// Break-it review of #879 and Codex on #1137: the kill acts on one path per
+// image name, and an attempt can find nothing at its path. Calling either app
+// closed would be false, so only the paths the kill counted as closed are named.
+test('only apps the kill closed are named as closed (#879)', async () => {
   const handlers = await loadLaunchHandlers()
   const toolA = { key: 'customapp1', path: 'C:/A/tool.exe' }
   const toolB = { key: 'customapp2', path: 'D:/B/tool.exe' }
@@ -1431,7 +1431,7 @@ test('only apps the kill acted on are named as closed (#879)', async () => {
     closedCount: 1,
     failedCount: 0,
     failures: [],
-    attemptedPaths: [toolA.path]
+    closedPaths: [toolA.path]
   })
 
   const result = await handlers['switch-profile-apps'](

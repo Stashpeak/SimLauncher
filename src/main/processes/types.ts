@@ -137,12 +137,12 @@ export interface KillResult {
   failedCount: number
   failures: KillFailure[]
   /**
-   * The paths `killProfileApps` made a kill attempt for. A path whose app was
-   * not running gets none, and neither does a second same-named exe at another
-   * path, since the image-name pass kills one path per name. The profile switch
-   * names as closed only these (#879).
+   * The paths counted in `closedCount`. An attempt that found nothing at its
+   * path closed nothing and is not one, and a second same-named exe at another
+   * path gets no attempt at all, since the image-name pass kills one path per
+   * name. The profile switch names as closed only these (#879).
    */
-  attemptedPaths?: string[]
+  closedPaths?: string[]
   /**
    * Consent prompts left on screen because this operation killed a pending
    * elevated handoff (#809). A count, not a sentence: the renderer composes the

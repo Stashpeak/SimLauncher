@@ -470,9 +470,10 @@ export async function finalizeKillAttempts(
   // neither a success nor a failure: counting it reported one process as two
   // whenever a sibling had already covered it, and subtracting it separately
   // could deduct the same attempt twice (Codex P2 on #818).
-  const closedCount = finalizedAttempts.filter(
+  const closedAttempts = finalizedAttempts.filter(
     (attempt) => !hasFailedToClose(attempt) && !attempt.closedNothing
-  ).length
+  )
+  const closedCount = closedAttempts.length
   const failures: KillFailure[] = failedAttempts.map((attempt) => {
     const appPath = attempt.appPath || attempt.processName
     return {
@@ -489,6 +490,8 @@ export async function finalizeKillAttempts(
         ? `Closed ${closedCount} companion app${closedCount === 1 ? '' : 's'}.`
         : undefined,
     closedCount,
+    // By path, for the profile switch, which names what it closed (#879).
+    closedPaths: closedAttempts.flatMap((attempt) => (attempt.appPath ? [attempt.appPath] : [])),
     failedCount: failedAttempts.length,
     failures
   }
@@ -1158,7 +1161,6 @@ export async function killProfileApps(
   const storedAppPathTargets = getStoredAppPathTargets()
   const validAppPathsToKill: string[] = []
   const killTasks: Promise<KillAttemptResult>[] = []
-  const attemptedPaths: string[] = []
   const killedExeNames = new Set<string>()
 
   // Validate the entire list before acting on any of it. An all-or-nothing
@@ -1246,7 +1248,6 @@ export async function killProfileApps(
 
     if (runningApp && runningApp.gameKey === gameKey && !runningApp.isGame) {
       suppressProcessNameMismatchWarning(appPath)
-      attemptedPaths.push(appPath)
       killTasks.push(killProcessTree(runningApp.process, appPath, runningApp.gameKey))
       killedExeNames.add(getExeName(appPath))
       return
@@ -1265,7 +1266,6 @@ export async function killProfileApps(
     const processName = getExeName(appPath)
 
     if (!killedExeNames.has(processName) && processNames.has(processName)) {
-      attemptedPaths.push(appPath)
       killTasks.push(killProcessByImageName(processName, appPath, gameKey))
       killedExeNames.add(processName)
     }
@@ -1273,5 +1273,5 @@ export async function killProfileApps(
 
   const result = await finalizeKillAttempts(await Promise.all(killTasks), gameKey)
   await publishRunningApps('kill')
-  return { ...withStrandedConsentPrompts(result, strandedPromptCount), attemptedPaths }
+  return withStrandedConsentPrompts(result, strandedPromptCount)
 }

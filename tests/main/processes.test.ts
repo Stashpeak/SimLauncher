@@ -4866,11 +4866,10 @@ test('killProfileApps only kills the PID matching the requested executable path 
   )
 })
 
-// #879: the profile switch names what it closed, so it needs to know which
-// paths the kill acted on. The second pass kills one path per image name, so a
-// second same-named exe at another path gets no attempt at all; the switch must
-// not call that one closed.
-test('killProfileApps reports the paths it acted on, which leaves out a second same-named exe (#879)', async () => {
+// #879: the profile switch names what it closed, so the kill reports the paths
+// it counted as closed. The second pass kills one path per image name, so a
+// second same-named exe at another path gets no attempt at all and is not one.
+test('killProfileApps reports the paths it closed, which leaves out a second same-named exe (#879)', async () => {
   markExistingPath('C:/Tools/SimHub.exe')
   markExistingPath('D:/Other/SimHub.exe')
   processNames.add('simhub.exe')
@@ -4885,7 +4884,25 @@ test('killProfileApps reports the paths it acted on, which leaves out a second s
     killEntries('C:/Tools/SimHub.exe', 'D:/Other/SimHub.exe')
   )
 
-  expect(result.attemptedPaths).toEqual(['C:/Tools/SimHub.exe'])
+  expect(result.closedPaths).toEqual(['C:/Tools/SimHub.exe'])
+})
+
+// Codex on #1137: an attempt is not a close. The app at the configured path had
+// already exited, and a same-named exe elsewhere keeps the image in the
+// tasklist, so the path-scoped kill found nothing and closed nothing.
+test('a kill that found nothing at its path does not report that path as closed (#879)', async () => {
+  markExistingPath('C:/Tools/SimHub.exe')
+  markExistingPath('D:/Other/SimHub.exe')
+  processNames.add('simhub.exe')
+  registerProcess('D:/Other/SimHub.exe', 'simhub.exe', '9999')
+  const { killProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+
+  const result = await killProfileApps('ac', killEntries('C:/Tools/SimHub.exe'))
+
+  expect(result.closedCount).toBe(0)
+  expect(result.closedPaths).toEqual([])
 })
 
 test('killProfileApps excludes processes with null executable paths when resolving PIDs', async () => {

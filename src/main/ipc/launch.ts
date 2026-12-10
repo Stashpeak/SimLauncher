@@ -110,21 +110,16 @@ function describeClosePhase(
   killResult: KillResult | undefined,
   strandedConsentPrompts: number
 ) {
-  const failures = killResult?.failures ?? []
-  const attempted = killResult?.attemptedPaths ?? []
+  const closedPaths = killResult?.closedPaths ?? []
   const entryAt = (appPath: string) =>
     entriesToStop.find((entry) => pathsEqual(entry.path, appPath))
   return {
     closePhaseRan: true as const,
-    // Only what the kill acted on and did not fail at. An app that exited on
-    // its own since the plan is gone but was not closed by the switch, and a
-    // second same-named exe gets no attempt at all (break-it review of #879).
+    // Only what the kill counted as closed. An attempt that found nothing at
+    // its path closed nothing (Codex on #1137), and a second same-named exe
+    // gets no attempt at all (break-it review of #879).
     closed: entriesToStop
-      .filter(
-        (entry) =>
-          attempted.some((attemptedPath) => pathsEqual(attemptedPath, entry.path)) &&
-          !failures.some((failure) => pathsEqual(failure.appPath, entry.path))
-      )
+      .filter((entry) => closedPaths.some((closedPath) => pathsEqual(closedPath, entry.path)))
       .map(getSwitchEntryName),
     failedCount: killResult?.failedCount,
     killFailures: killResult?.failures.map((failure) => {
