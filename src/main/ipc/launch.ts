@@ -115,9 +115,10 @@ function describeClosePhase(
     entriesToStop.find((entry) => pathsEqual(entry.path, appPath))
   return {
     closePhaseRan: true as const,
-    // Only what the kill counted as closed. An attempt that found nothing at
-    // its path closed nothing (Codex on #1137), and a second same-named exe
-    // gets no attempt at all (break-it review of #879).
+    // Only what the kill closed. An attempt that found nothing at its path
+    // (Codex on #1137) or found the app already gone (CodeRabbit) closed
+    // nothing, and a second same-named exe gets no attempt at all (break-it
+    // review of #879).
     closed: entriesToStop
       .filter((entry) => closedPaths.some((closedPath) => pathsEqual(closedPath, entry.path)))
       .map(getSwitchEntryName),

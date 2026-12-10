@@ -8,7 +8,7 @@
   "thresholdCodeLines": 300,
   "budgets": {
     "src/main/ipc/config.ts": 428,
-    "src/main/processes/kill.ts": 627,
+    "src/main/processes/kill.ts": 629,
     "src/main/processes/running.ts": 508,
     "src/main/processes/spawn.ts": 798,
     "src/main/processes/win32KillUtils.ts": 384,

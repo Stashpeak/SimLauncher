@@ -8679,6 +8679,36 @@ test('finalizeKillAttempts treats a notFound attempt as closed and prunes the ru
   expect(unclosedProcesses.size).toBe(0)
 })
 
+// CodeRabbit on #1137: `closedCount` counts an attempt that found its app
+// already gone, because the image is gone either way. The profile switch names
+// what it closed, and that app it did not close, so `closedPaths` leaves it out
+// while a kill that did close an app is in it (#879).
+test('finalizeKillAttempts names as closed only the apps it closed, not ones already gone (#879)', async () => {
+  const { finalizeKillAttempts } = await loadProcessModules()
+
+  const result = await finalizeKillAttempts(
+    [
+      {
+        processName: 'gone.exe',
+        appPath: 'C:/Apps/Gone.exe',
+        gameKey: 'ac',
+        success: true,
+        notFound: true
+      },
+      {
+        processName: 'closed.exe',
+        appPath: 'C:/Apps/Closed.exe',
+        gameKey: 'ac',
+        success: true
+      }
+    ],
+    'ac'
+  )
+
+  expect(result.closedCount).toBe(2)
+  expect(result.closedPaths).toEqual(['C:/Apps/Closed.exe'])
+})
+
 test('finalizeKillAttempts prunes only the attempt path, not a same-named companion of another game (#677)', async () => {
   const { finalizeKillAttempts, runningProcesses } = await loadProcessModules()
 

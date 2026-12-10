@@ -490,8 +490,13 @@ export async function finalizeKillAttempts(
         ? `Closed ${closedCount} companion app${closedCount === 1 ? '' : 's'}.`
         : undefined,
     closedCount,
-    // By path, for the profile switch, which names what it closed (#879).
-    closedPaths: closedAttempts.flatMap((attempt) => (attempt.appPath ? [attempt.appPath] : [])),
+    // By path, for the profile switch, which names what it closed (#879). Not
+    // an attempt that found its app already gone: `closedCount` counts it,
+    // since the image is gone either way, but this kill did not close it
+    // (CodeRabbit on #1137).
+    closedPaths: closedAttempts.flatMap((attempt) =>
+      attempt.appPath && !attempt.notFound ? [attempt.appPath] : []
+    ),
     failedCount: failedAttempts.length,
     failures
   }

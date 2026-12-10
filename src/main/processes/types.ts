@@ -137,10 +137,11 @@ export interface KillResult {
   failedCount: number
   failures: KillFailure[]
   /**
-   * The paths counted in `closedCount`. An attempt that found nothing at its
-   * path closed nothing and is not one, and a second same-named exe at another
-   * path gets no attempt at all, since the image-name pass kills one path per
-   * name. The profile switch names as closed only these (#879).
+   * The paths this kill closed. Not an attempt that found nothing at its path,
+   * nor one that found its app already gone, which `closedCount` still counts;
+   * a second same-named exe at another path gets no attempt at all, since the
+   * image-name pass kills one path per name. The profile switch names as closed
+   * only these (#879).
    */
   closedPaths?: string[]
   /**
