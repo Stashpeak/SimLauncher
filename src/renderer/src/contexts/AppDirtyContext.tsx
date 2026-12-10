@@ -55,9 +55,12 @@ export interface AppDirtyContextValue {
    * button in GameRowActions) through the editor's own dirty-confirm flow,
    * instead of letting the caller unmount the editor and lose unsaved edits.
    * When no handler is registered (no editor open), the call is a no-op.
+   * `then` runs once the editor has closed, and never if the user cancels:
+   * opening another row's editor closes this one, and passes its own opening
+   * here so that it waits for the answer (#980).
    */
-  registerProfileEditorCloseRequestHandler: (handler: (() => void) | null) => void
-  requestProfileEditorClose: () => boolean
+  registerProfileEditorCloseRequestHandler: (handler: ((then?: () => void) => void) | null) => void
+  requestProfileEditorClose: (then?: () => void) => boolean
 }
 
 const AppDirtyContext = createContext<AppDirtyContextValue | null>(null)
@@ -74,7 +77,7 @@ export function AppDirtyProvider({ children }: { children: ReactNode }): ReactNo
   const profileSaveHandlerRef = useRef<SaveHandler | null>(null)
   const settingsDiscardHandlerRef = useRef<DiscardHandler | null>(null)
   const profileDiscardHandlerRef = useRef<DiscardHandler | null>(null)
-  const profileCloseRequestHandlerRef = useRef<(() => void) | null>(null)
+  const profileCloseRequestHandlerRef = useRef<((then?: () => void) => void) | null>(null)
 
   const reportSettingsDirty = useCallback((isDirty: boolean) => {
     setIsSettingsDirty(isDirty)
@@ -145,16 +148,19 @@ export function AppDirtyProvider({ children }: { children: ReactNode }): ReactNo
     }
   }, [])
 
-  const registerProfileEditorCloseRequestHandler = useCallback((handler: (() => void) | null) => {
-    profileCloseRequestHandlerRef.current = handler
-  }, [])
+  const registerProfileEditorCloseRequestHandler = useCallback(
+    (handler: ((then?: () => void) => void) | null) => {
+      profileCloseRequestHandlerRef.current = handler
+    },
+    []
+  )
 
-  const requestProfileEditorClose = useCallback((): boolean => {
+  const requestProfileEditorClose = useCallback((then?: () => void): boolean => {
     const handler = profileCloseRequestHandlerRef.current
     if (!handler) {
       return false
     }
-    handler()
+    handler(then)
     return true
   }, [])
 

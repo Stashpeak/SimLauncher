@@ -1,11 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import {
-  createProfileId,
-  getActiveGameProfile,
-  type Game,
-  type NamedGameProfile
-} from '../../lib/config'
-import { ProfileEditor } from '../ProfileEditor'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
+import { getActiveGameProfile, type Game } from '../../lib/config'
+import { ProfileEditor, type UnsavedEditsAction, type UnsavedEditsGuard } from '../ProfileEditor'
 import { useNotify } from '../Notify'
 import {
   getProfileSwitchDiff,
@@ -19,6 +14,7 @@ import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsent
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
 import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
 import { useGameProfile } from '../../hooks/useGameProfile'
+import { usePendingNewProfile } from '../../hooks/usePendingNewProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
 import { useEditorHandOff } from '../../hooks/useEditorHandOff'
 import {
@@ -101,6 +97,12 @@ export function GameRow({
   cacheInitialized: boolean
 }): ReactNode {
   const { notify, announce } = useNotify()
+  // A switch of this row is past its launch refusal and not finished yet. The
+  // ref is the synchronous copy: a second switch picked from the menu while
+  // one runs is turned away by it, so it cannot end the first one's lock
+  // (CodeRabbit on #1136).
+  const [switchInFlight, setSwitchInFlight] = useState(false)
+  const switchInFlightRef = useRef(false)
   const [profileSwitchConfirm, setProfileSwitchConfirm] = useState<{
     nextProfileId: string
     nextProfileName: string
@@ -130,22 +132,13 @@ export function GameRow({
     setActiveProfile
   } = useGameProfile(game.key, isActive)
 
-  // Tracks a profile created by the editor "+" that has not yet been kept on
-  // purpose (saved / launched / switched-away-from). If the editor is closed
-  // while this is set, the profile is removed and the previously-active profile
-  // is restored, so create-then-discard leaves no orphan (#453). A ref (not
-  // state) so the cleanup reads the latest value synchronously and a deliberate
-  // commit can clear it before the close fires.
-  const pendingNewProfileRef = useRef<{
-    newProfileId: string
-    previousActiveProfileId: string
-  } | null>(null)
-  // Mirror of isActive readable from async tails (handleCreateProfile) where the
-  // captured prop would be stale.
-  const isActiveRef = useRef(isActive)
-  useEffect(() => {
-    isActiveRef.current = isActive
-  }, [isActive])
+  const { pendingNewProfileId, createProfile, discardPendingProfile, keepPendingProfile } =
+    usePendingNewProfile({
+      isActive,
+      getProfileRuntimeConfig,
+      saveProfileSet,
+      isSwitchInFlight: () => switchInFlightRef.current
+    })
 
   // The rendered half of the lock. Continuations that suspended on an IPC call
   // read `launchLock.read()` instead: a prop is the answer from before they
@@ -165,134 +158,28 @@ export function GameRow({
     [launchLock, game.key, game.name]
   )
 
-  // Removes a still-pending "+" profile and restores the previously-active one.
-  // Clears the ref up front so the two callers (the close effect and the
-  // post-save guard) can't double-run, and reads the store fresh so it reflects
-  // a just-completed create.
-  const discardPendingProfile = useCallback(async () => {
-    const pending = pendingNewProfileRef.current
-    if (!pending) {
-      return
-    }
-    pendingNewProfileRef.current = null
-    const latest = await getProfileRuntimeConfig()
-    if (!latest.profiles.some((profile) => profile.id === pending.newProfileId)) {
-      return
-    }
-    const remaining = latest.profiles.filter((profile) => profile.id !== pending.newProfileId)
-    if (remaining.length === 0) {
-      return
-    }
-    const restoreId = remaining.some((profile) => profile.id === pending.previousActiveProfileId)
-      ? pending.previousActiveProfileId
-      : remaining[0].id
-    const restored = await saveProfileSet({ activeProfileId: restoreId, profiles: remaining })
-    // Main refuses a switch away from a profile while the game launches (#843).
-    // A "+" profile starts as a copy of the one it is restored to, so this is
-    // not expected, but if it happens the profile stays, and the user is told.
-    if (restored?.success === false) {
-      const name = latest.profiles.find((profile) => profile.id === pending.newProfileId)?.name
-      notify(`${name ?? 'The new profile'} was kept. ${restored.error}`, 'warn')
-    }
-  }, [getProfileRuntimeConfig, notify, saveProfileSet])
-
-  const handleCreateProfile = async (name: string, options?: { trackAsPending?: boolean }) => {
-    const trimmedName = name.trim()
-
-    if (trimmedName.length === 0) {
-      return
-    }
-
-    const nextProfileSet = await getProfileRuntimeConfig()
-    const activeProfile = getActiveGameProfile(nextProfileSet)
-
-    // If a previous editor "+" creation is still pending (never kept), drop it
-    // so chaining "Discard & Create New" doesn't leak an orphan, and carry its
-    // original previous-active id forward so discarding the new profile still
-    // restores the profile the user actually started from (#453).
-    const existingPending = options?.trackAsPending ? pendingNewProfileRef.current : null
-    const baseProfiles = existingPending
-      ? nextProfileSet.profiles.filter((profile) => profile.id !== existingPending.newProfileId)
-      : nextProfileSet.profiles
-    const previousActiveProfileId = existingPending
-      ? existingPending.previousActiveProfileId
-      : nextProfileSet.activeProfileId
-
-    const newProfile: NamedGameProfile = {
-      ...JSON.parse(JSON.stringify(activeProfile)),
-      id: createProfileId(),
-      name: trimmedName
-    }
-    const updatedProfileSet = {
-      activeProfileId: newProfile.id,
-      profiles: [...baseProfiles, newProfile]
-    }
-
-    // A copy of the active profile enables what it does, so main has no reason
-    // to refuse this (#843). Handled anyway: nothing was created.
-    const created = await saveProfileSet(updatedProfileSet)
-    if (created?.success === false) {
-      notify(created.error, 'warn')
-      return
-    }
-    if (options?.trackAsPending) {
-      pendingNewProfileRef.current = { newProfileId: newProfile.id, previousActiveProfileId }
-      // If the editor was closed while this save was in flight, the close effect
-      // already ran while the ref was still null and won't re-fire, so discard
-      // the freshly-persisted profile now that the store is consistent (#453).
-      if (!isActiveRef.current) {
-        void discardPendingProfile()
-        // Nothing to announce: the profile is already on its way out, and
-        // "Save it to keep it" would offer to keep something that is gone
-        // (Codex on #972).
-        return
-      }
-    } else {
-      pendingNewProfileRef.current = null
-    }
-    // A "+" profile is provisional: it is kept only once saved, launched or
-    // switched away from, and closing the editor discards it on purpose (#453).
-    // "Created profile" told the user the opposite and the profile then
-    // vanished without a word, so say what keeps it instead (#949). Held for
-    // 5 s because it is an instruction, not a confirmation.
-    if (options?.trackAsPending) {
-      notify(
-        `Added ${newProfile.name}. Save it to keep it. Closing the editor discards it.`,
-        'success',
-        5000
-      )
-    } else {
-      notify(`Created profile ${newProfile.name}`, 'success')
-    }
-  }
-
-  // When this row's editor closes for ANY reason -- explicit close / discard, or
-  // being collapsed because another row's (or Settings') editor was opened --
-  // discard a still-pending "+" profile. Living in an isActive effect rather
-  // than the close handler so it also catches the close-by-opening-another-row
-  // path, which never routes through onClose (#453).
-  useEffect(() => {
-    if (!isActive) {
-      void discardPendingProfile()
-    }
-  }, [isActive, discardPendingProfile])
-
-  // Safety net for unmount paths that never flip isActive — e.g. the
-  // refreshKey remount after a config import. Fire-and-forget through a
-  // latest-value ref so the empty-deps cleanup can't go stale; double-runs
-  // with the discard pipeline (#478) are no-ops because discardPendingProfile
-  // clears its ref up front.
-  const discardPendingProfileRef = useRef(discardPendingProfile)
-  useEffect(() => {
-    discardPendingProfileRef.current = discardPendingProfile
-  }, [discardPendingProfile])
-  useEffect(() => {
-    return () => {
-      void discardPendingProfileRef.current()
-    }
+  // The open editor's question about its unsaved edits, registered by the
+  // editor itself. A switch or a create from the row's menu replaces the
+  // profile on screen, and before #924 the edits went with it unasked.
+  const unsavedEditsGuardRef = useRef<UnsavedEditsGuard | null>(null)
+  const registerUnsavedEditsGuard = useCallback((guard: UnsavedEditsGuard | null) => {
+    unsavedEditsGuardRef.current = guard
   }, [])
 
-  const switchToProfile = async (nextProfileId: string, skipRunningConfirm = false) => {
+  // True to go ahead. When the editor has something to ask, the menu closes
+  // first and focus goes to its trigger, for the reason given at the switch
+  // confirmation below (Codex P1 on #884).
+  const confirmUnsavedEdits = async (action: UnsavedEditsAction): Promise<boolean> => {
+    const asking = unsavedEditsGuardRef.current?.(action)
+    if (!asking) return true
+    triggerRef.current?.focus({ preventScroll: true })
+    closeProfileMenu(false)
+    return asking
+  }
+
+  // `confirmed`: the user already answered both questions below, and this is
+  // the switch confirmation re-entering with its answer.
+  const switchToProfile = async (nextProfileId: string, confirmed = false) => {
     if (nextProfileId === '__new__') {
       setNewProfileFormOpen(true)
       return
@@ -337,6 +224,37 @@ export function GameRow({
       return
     }
 
+    // From the question to the commit the editor is read-only and does not
+    // close: a running switch takes seconds, and the commit remounts the
+    // editor, so an edit typed in that time, or a close dialog opened, would
+    // go with it unasked (#924). A row's own gear and Escape do nothing then.
+    if (switchInFlightRef.current) {
+      closeProfileMenu(true)
+      return
+    }
+    switchInFlightRef.current = true
+    setSwitchInFlight(true)
+    try {
+      await continueSwitch(nextProfileId, confirmed)
+    } finally {
+      switchInFlightRef.current = false
+      setSwitchInFlight(false)
+    }
+  }
+
+  const continueSwitch = async (nextProfileId: string, confirmed: boolean) => {
+    // After the refusal, so a switch that is refused never asks first (#875,
+    // decision 9): asked the other way round, "Discard & Switch" could drop the
+    // edits for a switch that then did not happen. Discard itself drops
+    // nothing. The edits go when the switch commits and the editor remounts on
+    // the new profile, so Keep Current at the switch confirmation, or any
+    // refusal before the commit, leaves them on screen (#879). Save writes
+    // them now, before the plan below reads the profile being left.
+    if (!confirmed) {
+      const shownName = profileSet.profiles.find((profile) => profile.id === nextProfileId)?.name
+      if (!(await confirmUnsavedEdits({ kind: 'switch', profileName: shownName }))) return
+    }
+
     const latestProfileSet = await getProfileRuntimeConfig()
 
     const currentProfile = getActiveGameProfile(latestProfileSet)
@@ -377,7 +295,7 @@ export function GameRow({
           if (diff.toStartCount > 0) parts.push(`start ${diff.toStartCount} app(s)`)
           const message = `Switch to "${nextProfile.name}" while the game is running? This will ${parts.join(' and ')}.`
 
-          if (!skipRunningConfirm) {
+          if (!confirmed) {
             // Close the menu BEFORE the dialog opens (Codex P1 on #884). The
             // menu lives in a portal inside #root, so the dialog's focus trap
             // covers and inerts it either way; this is about what the user
@@ -517,7 +435,7 @@ export function GameRow({
       }
       // Switching to another profile keeps the pending "+" profile on purpose,
       // so it's no longer a discard-on-close candidate (#453).
-      pendingNewProfileRef.current = null
+      keepPendingProfile()
       closeProfileMenu(true)
       // The destination as committed, not as read before the switch: a rename
       // or new game arguments saved while it ran are what the toast describes.
@@ -554,11 +472,15 @@ export function GameRow({
   const handleNewProfileSubmit = async () => {
     const trimmedName = newProfileName.trim()
 
-    if (trimmedName.length === 0) {
+    if (trimmedName.length === 0 || switchInFlightRef.current) {
       return
     }
 
-    await handleCreateProfile(trimmedName)
+    // A new profile becomes the active one, so it replaces an open editor's
+    // profile the way a switch does (#924).
+    if (!(await confirmUnsavedEdits({ kind: 'create' }))) return
+
+    await createProfile(trimmedName)
     setNewProfileName('')
     setNewProfileFormOpen(false)
     closeProfileMenu(true)
@@ -745,22 +667,28 @@ export function GameRow({
   const rowRef = useRef<HTMLDivElement | null>(null)
   const { requestProfileEditorClose } = useAppDirty()
 
+  const openEditor = () => {
+    onToggleEditor()
+    // Defer one tick so the editor panel has started its CSS expand
+    // transition before scrollIntoView measures the row's new height.
+    setTimeout(() => {
+      rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 50)
+  }
+
   const handleToggle = () => {
     // Closing: route through the editor's own dirty-confirm flow so unsaved
     // edits aren't silently dropped when the user clicks the X (#427). When
     // no editor is registered (clean / wrong row), the call returns false
     // and we fall through to the plain toggle.
-    if (isActive && requestProfileEditorClose()) {
+    if (isActive) {
+      if (!requestProfileEditorClose()) onToggleEditor()
       return
     }
-    onToggleEditor()
-    if (!isActive && rowRef.current) {
-      // Defer one tick so the editor panel has started its CSS expand
-      // transition before scrollIntoView measures the row's new height.
-      setTimeout(() => {
-        rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 50)
-    }
+    // Opening this row closes another row's open editor, so that editor is
+    // asked first, as its own close would ask, and this one opens only once
+    // it has closed. Before #980 it was unmounted with its edits.
+    if (!requestProfileEditorClose(openEditor)) openEditor()
   }
 
   // Closing (#957) or reverting (#951) the editor from inside leaves focus on the gear.
@@ -878,7 +806,7 @@ export function GameRow({
       >
         <div className="overflow-hidden">
           {isActive && (
-            <div className="pb-4">
+            <div className="pb-4" inert={switchInFlight}>
               {/* Keyed so a profile change remounts the editor instead of
                   reusing the instance. useDirtyTracking captures its baseline
                   once and only resetDirty clears it, so a reused instance
@@ -898,12 +826,11 @@ export function GameRow({
                 onClose={editorHandOff.close}
                 onReverted={editorHandOff.revert}
                 onLoaded={editorHandOff.loaded}
-                onCreateProfile={() =>
-                  void handleCreateProfile('New Profile', { trackAsPending: true })
-                }
-                onProfileCommitted={() => {
-                  pendingNewProfileRef.current = null
-                }}
+                onCreateProfile={() => void createProfile('New Profile', { trackAsPending: true })}
+                onProfileCommitted={keepPendingProfile}
+                isProvisional={pendingNewProfileId === profileSet.activeProfileId}
+                isSwitching={switchInFlight}
+                onUnsavedEditsGuard={registerUnsavedEditsGuard}
                 onDiscarded={discardPendingProfile}
                 getLaunchRefusal={getLaunchRefusal}
                 onLaunchRequest={(launcher) => {
