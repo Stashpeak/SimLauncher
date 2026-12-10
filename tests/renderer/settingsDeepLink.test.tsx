@@ -49,8 +49,15 @@ vi.mock('../../src/renderer/src/components/settings/AboutSection', () => ({
 vi.mock('../../src/renderer/src/components/settings/AppearanceSection', () => ({
   AppearanceSection: () => null
 }))
+// Utility Apps keeps one disclosure control of its own, like the real
+// section's Custom Args toggles, so the focus test has a second
+// aria-expanded button inside the section to tell the header from.
 vi.mock('../../src/renderer/src/components/settings/AppsSection', () => ({
-  AppsSection: () => null
+  AppsSection: () => (
+    <button type="button" aria-expanded="false">
+      Custom Args
+    </button>
+  )
 }))
 vi.mock('../../src/renderer/src/components/settings/BehaviorSection', () => ({
   BehaviorSection: () => null
@@ -166,6 +173,23 @@ describe('Settings deep-link auto-expand (#642 / #583)', () => {
     }
   })
 
+  test("focus lands on the target section's header once it is in view (#1093)", async () => {
+    const harness = await renderSettings('apps')
+    try {
+      expect(sectionButton(harness.container, 'apps').getAttribute('aria-expanded')).toBe('true')
+      await flushDeferredScroll()
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1)
+      expect(scrollIntoViewMock.mock.contexts[0]).toBe(
+        harness.container.querySelector('[data-section="apps"]')
+      )
+      const header = harness.container.querySelector('[data-section="apps"] > h2 > button')
+      expect(header?.textContent).toContain('Utility Apps')
+      expect(document.activeElement).toBe(header)
+    } finally {
+      harness.unmount()
+    }
+  })
+
   test('prefers-reduced-motion uses an instant (auto) scroll', async () => {
     stubMatchMedia(true)
     const harness = await renderSettings('games')
@@ -185,6 +209,7 @@ describe('Settings deep-link auto-expand (#642 / #583)', () => {
       await flushDeferredScroll()
       expect(scrollIntoViewMock).not.toHaveBeenCalled()
       expect(onConsumed).not.toHaveBeenCalled()
+      expect(harness.container.contains(document.activeElement)).toBe(false)
     } finally {
       harness.unmount()
     }

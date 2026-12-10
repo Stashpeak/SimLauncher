@@ -24,6 +24,10 @@ interface ProfileUtilitiesSectionProps {
   onDropTargetChange: (dropTarget: { id: string; placement: 'before' | 'after' } | null) => void
   onDragUtilityIdChange: (utilityId: string | null) => void
   onIconFailed: (utilityKey: string) => void
+  // Opens Settings at Utility Apps. The list is empty until an app there has a
+  // path, so on a fresh install this is the next step, and the empty state
+  // used to leave the user to find it alone (#1093).
+  onOpenAppsSettings?: () => void
 }
 
 export function ProfileUtilitiesSection(props: ProfileUtilitiesSectionProps): ReactNode {
@@ -83,8 +87,19 @@ export function ProfileUtilitiesSection(props: ProfileUtilitiesSectionProps): Re
           )}
         </div>
       ) : (
-        <div className="flex h-20 items-center justify-center rounded-xl border border-dashed border-(--glass-border) bg-(--glass-bg)">
-          <p className="text-sm text-(--text-muted)">No utilities configured in Settings</p>
+        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-(--glass-border) bg-(--glass-bg) px-4 py-4 text-center">
+          <p className="text-sm text-(--text-muted)">
+            Utility apps appear here once their path is set in Settings.
+          </p>
+          {props.onOpenAppsSettings && (
+            <button
+              type="button"
+              onClick={props.onOpenAppsSettings}
+              className="accent-surface-action action-hover-scale cursor-pointer rounded-lg px-3 py-2 text-xs font-semibold"
+            >
+              Set Up Utility Apps
+            </button>
+          )}
         </div>
       )}
     </div>

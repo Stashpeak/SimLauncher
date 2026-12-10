@@ -23,7 +23,9 @@ const h = vi.hoisted(() => ({
   intents: [] as unknown[],
   gameListMounts: 0,
   reportSettingsDirty: null as ((dirty: boolean) => void) | null,
-  navigate: null as ((view: 'games' | 'settings') => void) | null
+  navigate: null as ((view: 'games' | 'settings') => void) | null,
+  listNavigate: null as ((view: 'games' | 'settings', target?: 'apps') => void) | null,
+  settingsTargets: [] as unknown[]
 }))
 
 vi.mock('../../src/renderer/src/lib/store', () => ({
@@ -86,8 +88,14 @@ vi.mock('../../src/renderer/src/components/GameList', async () => {
   const { useEffect } = await import('react')
   const { useAppDirty } = await import('../../src/renderer/src/contexts/AppDirtyContext')
   return {
-    GameList: () => {
-      const { reportProfileEditorDirty, registerDiscardHandler } = useAppDirty()
+    GameList: ({
+      onNavigate
+    }: {
+      onNavigate: (view: 'games' | 'settings', target?: 'apps') => void
+    }) => {
+      h.listNavigate = onNavigate
+      const { reportProfileEditorDirty, registerSaveHandler, registerDiscardHandler } =
+        useAppDirty()
       useEffect(() => {
         h.gameListMounts += 1
         reportProfileEditorDirty('iracing:p1', h.profileDirty)
@@ -97,8 +105,17 @@ vi.mock('../../src/renderer/src/components/GameList', async () => {
           h.profileDirty = false
           reportProfileEditorDirty('iracing:p1', false)
         })
-        return () => registerDiscardHandler('profile-editor', null)
-      }, [reportProfileEditorDirty, registerDiscardHandler])
+        // Like handleSave: the profile is written, then the editor is clean.
+        registerSaveHandler('profile-editor', async () => {
+          h.profileDirty = false
+          reportProfileEditorDirty('iracing:p1', false)
+          return true
+        })
+        return () => {
+          registerDiscardHandler('profile-editor', null)
+          registerSaveHandler('profile-editor', null)
+        }
+      }, [reportProfileEditorDirty, registerSaveHandler, registerDiscardHandler])
       return null
     }
   }
@@ -118,8 +135,12 @@ vi.mock('../../src/renderer/src/components/settings/SettingsContext', () => ({
     return children
   }
 }))
+// Records the section each render is asked to open (the deep link).
 vi.mock('../../src/renderer/src/components/SettingsView', () => ({
-  SettingsView: () => null
+  SettingsView: ({ targetSection }: { targetSection: unknown }) => {
+    h.settingsTargets.push(targetSection)
+    return null
+  }
 }))
 
 import App from '../../src/renderer/src/App'
@@ -166,6 +187,7 @@ beforeEach(() => {
   h.profileDirty = true
   h.intents = []
   h.gameListMounts = 0
+  h.settingsTargets = []
 })
 
 afterEach(() => {
@@ -218,5 +240,59 @@ describe('App discards say why, and a revert keeps the editor (#951)', () => {
 
     expect(h.intents).toEqual(['leave'])
     expect(h.gameListMounts).toBe(2)
+  })
+})
+
+// #1093: the profile editor's empty apps list opens Settings at Utility Apps
+// through GameList's navigation, so with unsaved work the question is the
+// App's, and the section has to survive it.
+describe('the apps deep link through the Unsaved Changes question (#1093)', () => {
+  const settingsShown = () =>
+    container.querySelector('[aria-label="Settings"]')?.closest('[inert]') === null
+  const openApps = async () => {
+    await act(async () => {
+      h.listNavigate!('settings', 'apps')
+    })
+    await settle()
+  }
+
+  test('asks first, and Discard lands on Settings with Utility Apps as the target', async () => {
+    await renderApp()
+    await openApps()
+
+    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Unsaved Changes'
+    )
+    expect(settingsShown()).toBe(false)
+    expect(h.settingsTargets).not.toContain('apps')
+
+    await press('Discard', { inDialog: true })
+
+    expect(h.intents).toEqual(['leave'])
+    expect(settingsShown()).toBe(true)
+    expect(h.settingsTargets.at(-1)).toBe('apps')
+  })
+
+  test('Save writes the profile, then lands on Utility Apps too', async () => {
+    await renderApp()
+    await openApps()
+
+    await press('Save Changes', { inDialog: true })
+
+    expect(h.profileDirty).toBe(false)
+    expect(settingsShown()).toBe(true)
+    expect(h.settingsTargets.at(-1)).toBe('apps')
+  })
+
+  test('Cancel stays on Games with the edit kept', async () => {
+    await renderApp()
+    await openApps()
+
+    await press('Cancel', { inDialog: true })
+
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(settingsShown()).toBe(false)
+    expect(h.profileDirty).toBe(true)
+    expect(h.settingsTargets).not.toContain('apps')
   })
 })

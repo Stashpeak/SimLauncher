@@ -54,6 +54,7 @@ export function GameRow({
   onRunningStateRefresh,
   onToggleEditor,
   onCloseEditor,
+  onOpenAppsSettings,
   cacheInitialized
 }: {
   game: Game
@@ -100,6 +101,9 @@ export function GameRow({
   // async discard path can close without a stale toggle reopening/closing the
   // wrong row if the user opens another editor mid-await (#453 Codex P2).
   onCloseEditor: () => void
+  // Settings at Utility Apps, for the editor's empty apps list (#1093). The
+  // App's navigation asks about unsaved changes first, the editor's included.
+  onOpenAppsSettings?: () => void
   cacheInitialized: boolean
 }): ReactNode {
   const { notify, announce } = useNotify()
@@ -847,6 +851,7 @@ export function GameRow({
                 isProvisional={pendingNewProfileId === profileSet.activeProfileId}
                 isSwitching={switchInFlight}
                 onUnsavedEditsGuard={registerUnsavedEditsGuard}
+                onOpenAppsSettings={onOpenAppsSettings}
                 onDiscarded={discardPendingProfile}
                 getLaunchRefusal={getLaunchRefusal}
                 onLaunchRequest={(launcher) => {
