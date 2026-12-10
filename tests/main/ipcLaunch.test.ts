@@ -45,6 +45,9 @@ const collidingPaths = new Set<string>()
 // test says so.
 const missingExeNames = new Set<string>()
 
+// Names set in Settings, which the switch's dialog and toast use (#879).
+const appNames: Record<string, string> = {}
+
 // Flushes the microtask queue via a macrotask boundary (setImmediate always
 // runs after every microtask already queued). Used to let an IPC handler
 // advance past a real `await` (e.g. readRunningProcessNames' default resolved
@@ -108,7 +111,8 @@ async function loadLaunchHandlers() {
     // Real, so a registered handoff is what makes an entry count as present
     // to the switch plan (#876).
     isLaunchAwaitingElevation: stateModule.isLaunchAwaitingElevation,
-    getPendingHandoffsForSlots: stateModule.getPendingHandoffsForSlots
+    getPendingHandoffsForSlots: stateModule.getPendingHandoffsForSlots,
+    mayRunElevated: stateModule.mayRunElevated
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -133,7 +137,7 @@ async function loadLaunchHandlers() {
   const storeMock = {
     KNOWN_GAME_KEYS: new Set(['iracing']),
     getStoredStringRecord: vi.fn((key: string) =>
-      key === 'gamePaths' ? { iracing: GAME_ENTRY.path } : {}
+      key === 'gamePaths' ? { iracing: GAME_ENTRY.path } : key === 'appNames' ? appNames : {}
     )
   }
   vi.doMock('../store', () => storeMock)
@@ -150,11 +154,41 @@ async function loadLaunchHandlers() {
 const sender = { id: 1 }
 const event = { sender }
 
+type PlanApp = { id: string; name: string; elevated?: boolean }
+type SwitchPreview = { close: PlanApp[]; cancelPrompts: PlanApp[]; start: PlanApp[] }
+
+// The plan's counts, for the tests written when the dialog counted (#876). It
+// names the apps now (#879).
+function counts(preview: unknown) {
+  const plan = preview as SwitchPreview
+  return {
+    toStopCount: plan.close.length + plan.cancelPrompts.length,
+    toStartCount: plan.start.length
+  }
+}
+
+// What the user confirms in the switch's dialog: every app the plan closes or
+// whose prompt it cancels, by the ids the plan gives them (#879).
+async function confirmedIds(
+  handlers: Record<string, MockIpcHandler>,
+  from = 'p-from',
+  to = 'p-to'
+): Promise<string[]> {
+  const plan = (await handlers['get-profile-switch-diff'](
+    event,
+    'iracing',
+    from,
+    to
+  )) as SwitchPreview
+  return [...plan.close, ...plan.cancelPrompts].map((app) => app.id)
+}
+
 beforeEach(() => {
   vi.resetModules()
   vi.clearAllMocks()
   collidingPaths.clear()
   missingExeNames.clear()
+  for (const key of Object.keys(appNames)) delete appNames[key]
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
@@ -162,12 +196,15 @@ beforeEach(() => {
   hasStoredNamedProfile.mockReturnValue(true)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
-  killProfileApps.mockResolvedValue({
+  // Closes every entry it is given, as the kill does when each runs at its own
+  // image name (#879 names only what the kill closed).
+  killProfileApps.mockImplementation(async (_gameKey: string, entries: { path: string }[]) => ({
     success: true,
-    closedCount: 1,
+    closedCount: entries.length,
     failedCount: 0,
-    failures: []
-  })
+    failures: [],
+    closedPaths: entries.map((entry) => entry.path)
+  }))
 })
 
 test('launch-profile rejects unknown or malformed game keys without launching', async () => {
@@ -591,7 +628,13 @@ test('switch-profile-apps never kills or relaunches the game executable', async 
     succeeded: true
   })
 
-  const result = (await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')) as {
+  const result = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )) as {
     success: boolean
   }
 
@@ -638,6 +681,7 @@ test('switch-profile-apps honors a Close Apps click landing during its own kill 
     failedCount: number
     failures: unknown[]
   }) => void
+  const ids = await confirmedIds(handlers)
   killProfileApps.mockReturnValue(
     new Promise((resolve) => {
       resolveKill = resolve
@@ -650,7 +694,7 @@ test('switch-profile-apps honors a Close Apps click landing during its own kill 
     return { success: true, launchedCount: entries.length, skippedCount: 0 }
   })
 
-  const resultPromise = handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  const resultPromise = handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
 
   // Let the handler reach and call killProfileApps (the "kill phase") before
   // landing the abort — a real Close Apps click while that call is still
@@ -691,13 +735,14 @@ test('switch-profile-apps with nothing to start reports cancelled when Close App
     failedCount: number
     failures: unknown[]
   }) => void
+  const ids = await confirmedIds(handlers)
   killProfileApps.mockReturnValue(
     new Promise((resolve) => {
       resolveKill = resolve
     })
   )
 
-  const resultPromise = handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  const resultPromise = handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
 
   // Let the handler reach the kill phase, then land the Close Apps abort
   // while the kill is still pending.
@@ -775,7 +820,13 @@ test('switch-profile-apps kills the leaving prompts before the incoming launch (
     return { success: true, launchedCount: 1, skippedCount: 0 }
   })
 
-  const result = (await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')) as {
+  const result = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )) as {
     success: boolean
     strandedConsentPrompts?: number
   }
@@ -830,9 +881,9 @@ test('get-profile-switch-diff does not count a stranger as a running slot (#674)
   collidingPaths.add(utilA.path)
   collidingPaths.add(utilB.path)
 
-  await expect(
-    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 0, toStartCount: 1 })
 })
 
 // And the action has to agree with the dialog that announced it, or the user
@@ -875,9 +926,9 @@ test('get-profile-switch-diff counts stops/starts without the game executable', 
     succeeded: true
   })
 
-  await expect(
-    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 1, toStartCount: 1 })
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 1, toStartCount: 1 })
 })
 
 // #591: the renderer launches the incoming profile's apps and only saves the
@@ -898,7 +949,13 @@ test('switch-profile-apps tells the launch which profile it is launching (#591)'
   })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
 
-  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
 
   expect(launchProfileApps).toHaveBeenCalledWith(
     sender,
@@ -934,7 +991,7 @@ test('overlapping profiles, nothing running: the dialog counts every start the s
   await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
 
   expect(startedEntries()).toHaveLength(4)
-  expect(diff).toEqual({ toStopCount: 0, toStartCount: 4 })
+  expect(counts(diff)).toEqual({ toStopCount: 0, toStartCount: 4 })
 })
 
 test('control: disjoint profiles, the dialog and the switch agree as before (#876)', async () => {
@@ -946,9 +1003,15 @@ test('control: disjoint profiles, the dialog and the switch agree as before (#87
   })
 
   const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
 
-  expect(diff).toEqual({ toStopCount: 1, toStartCount: 1 })
+  expect(counts(diff)).toEqual({ toStopCount: 1, toStartCount: 1 })
   expect(killProfileApps).toHaveBeenCalledWith('iracing', [util(1)], expect.anything())
   expect(startedEntries()).toEqual([util(2)])
 })
@@ -970,7 +1033,7 @@ test('an incoming app behind its own consent prompt counts as present, not as a 
   const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
   await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
 
-  expect(diff).toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(counts(diff)).toEqual({ toStopCount: 0, toStartCount: 1 })
   expect(startedEntries()).toEqual([util(2)])
 })
 
@@ -985,9 +1048,9 @@ test('control: a prompt for the same exe in another slot does not make an app pr
     cancel: () => true
   })
 
-  await expect(
-    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 0, toStartCount: 1 })
 })
 
 test('a leaving app behind its own consent prompt counts as a stop (#876)', async () => {
@@ -1002,9 +1065,9 @@ test('a leaving app behind its own consent prompt counts as a stop (#876)', asyn
     cancel: () => true
   })
 
-  await expect(
-    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 1, toStartCount: 0 })
 })
 
 // Found by the break-it review of #876. Counting a shared slot whose exe is
@@ -1022,7 +1085,7 @@ test('a shared app whose exe is missing is not a start, and the switch still com
   const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
   const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
 
-  expect(diff).toEqual({ toStopCount: 0, toStartCount: 0 })
+  expect(counts(diff)).toEqual({ toStopCount: 0, toStartCount: 0 })
   expect(launchProfileApps).not.toHaveBeenCalled()
   expect(result).toMatchObject({ success: true })
 })
@@ -1035,7 +1098,7 @@ test('a missing exe still reaches the launch with a real start, so it is named a
   const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
   await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
 
-  expect(diff).toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(counts(diff)).toEqual({ toStopCount: 0, toStartCount: 1 })
   expect(startedEntries()).toEqual([util(2), util(3)])
 })
 
@@ -1051,9 +1114,9 @@ test('a same-named exe at another path is not counted as replaced (#876)', async
     succeeded: true
   })
 
-  await expect(
-    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 1, toStartCount: 0 })
 })
 
 // The switch cancels leaving prompts by slot. A slot whose path was edited in
@@ -1071,7 +1134,366 @@ test('a leaving prompt counts by slot, even after its path was edited (#876)', a
     cancel: () => true
   })
 
+  expect(
+    counts(await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to'))
+  ).toEqual({ toStopCount: 1, toStartCount: 0 })
+})
+
+// #879: the dialog names every app it closes, cancels or starts, and the switch
+// acts only on what the user confirmed there, matched by slot and path.
+const idOf = (entry: { key: string; path: string }) =>
+  `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`
+
+test('the plan names what the switch closes, cancels and starts, with the ids it is confirmed by (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  appNames.customapp1 = 'Wheel Tool'
+  switchBetween([SIMHUB_ENTRY, util(1), util(2)], [CREWCHIEF_ENTRY])
+  getNamedProfileLeavingKeys.mockReturnValue(['simhub', 'customapp1', 'customapp2'])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'simhub.exe', 'util1.exe']),
+    succeeded: true
+  })
+  state.registerPendingElevatedHandoff(9201, {
+    gameKey: 'iracing',
+    appKey: 'customapp2',
+    appPath: util(2).path,
+    cancel: () => true
+  })
+
   await expect(
     handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
-  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
+  ).resolves.toEqual({
+    close: [
+      { id: idOf(SIMHUB_ENTRY), name: 'SimHub' },
+      { id: idOf(util(1)), name: 'Wheel Tool' }
+    ],
+    cancelPrompts: [{ id: idOf(util(2)), name: 'Util2' }],
+    start: [{ id: idOf(CREWCHIEF_ENTRY), name: 'Crew Chief' }]
+  })
+})
+
+test('the plan marks an app whose close Windows already refused (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  state.unclosedProcesses.set(state.getUnclosedProcessKey('iracing', util(1).path, 'util1.exe'), {
+    path: util(1).path,
+    name: 'Util1.exe',
+    gameKey: 'iracing',
+    error: 'Access is denied.',
+    reason: 'access_denied',
+    elevated: true
+  })
+
+  const plan = (await handlers['get-profile-switch-diff'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to'
+  )) as SwitchPreview
+
+  expect(plan.close).toEqual([{ id: idOf(util(1)), name: 'Util1', elevated: true }])
+})
+
+// Decision 1: a switch that only starts apps does not ask, so it confirms
+// nothing. If something to close turns up anyway, it closes nothing, prompts
+// included, and says so once instead of asking again (decision 6).
+test('a switch that asked nothing closes nothing when something would now close (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1), util(2)], [util(3)])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1', 'customapp2'])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const cancelled: string[] = []
+  state.registerPendingElevatedHandoff(9202, {
+    gameKey: 'iracing',
+    appKey: 'customapp2',
+    appPath: util(2).path,
+    cancel: () => {
+      cancelled.push('customapp2')
+      return true
+    }
+  })
+
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', [])
+
+  expect(result).toMatchObject({
+    success: false,
+    changed: true,
+    error: 'Something changed. Pick the profile again.'
+  })
+  expect(killProfileApps).not.toHaveBeenCalled()
+  expect(cancelled).toEqual([])
+  expect(launchProfileApps).not.toHaveBeenCalled()
+})
+
+test('an app that started after the dialog stops the switch before anything closes (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([util(1), util(2)], [util(3)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const ids = await confirmedIds(handlers)
+  // Started by hand while the dialog is open.
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe', 'util2.exe']),
+    succeeded: true
+  })
+
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+
+  expect(ids).toEqual([idOf(util(1))])
+  expect(result).toMatchObject({ success: false, changed: true })
+  expect(killProfileApps).not.toHaveBeenCalled()
+  expect(launchProfileApps).not.toHaveBeenCalled()
+})
+
+test('control: an app that exited after the dialog is simply not closed (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([util(1), util(2)], [util(3)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe', 'util2.exe']),
+    succeeded: true
+  })
+  const ids = await confirmedIds(handlers)
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+
+  expect(ids).toEqual([idOf(util(1)), idOf(util(2))])
+  expect(killProfileApps).toHaveBeenCalledWith('iracing', [util(1)], expect.anything())
+  expect(result).toMatchObject({ success: true, closePhaseRan: true, closed: ['Util1'] })
+})
+
+// The dialog said the app was waiting for permission, and a Yes started it.
+// Same slot, same path, so it is the app the user agreed to drop, and the
+// switch closes it.
+test('a prompt answered while the dialog is open: the switch closes the app it started (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [util(2)])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
+  state.registerPendingElevatedHandoff(9203, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: util(1).path,
+    cancel: () => true
+  })
+  const ids = await confirmedIds(handlers)
+  state.unregisterPendingElevatedHandoff(9203)
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+
+  expect(ids).toEqual([idOf(util(1))])
+  expect(killProfileApps).toHaveBeenCalledWith('iracing', [util(1)], expect.anything())
+  expect(result).toMatchObject({ success: true, closed: ['Util1'] })
+})
+
+// A Yes landing while the switch reads the process list starts the app after
+// the read, and the prompt is gone before the plan looks for it, so the plan
+// sees the app neither running nor waiting. Acting on that would leave it
+// running unasked, so the switch stops with nothing closed.
+test('a prompt answered while the switch reads the process list stops it before anything closes (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [util(2)])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
+  const cancelled: string[] = []
+  state.registerPendingElevatedHandoff(9204, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: util(1).path,
+    cancel: () => {
+      cancelled.push('customapp1')
+      return true
+    }
+  })
+  const ids = await confirmedIds(handlers)
+  readRunningProcessNames.mockImplementationOnce(async () => {
+    state.unregisterPendingElevatedHandoff(9204)
+    return { processNames: new Set(['iracingui.exe']), succeeded: true }
+  })
+
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+
+  expect(result).toMatchObject({ success: false, changed: true })
+  expect(cancelled).toEqual([])
+  expect(killProfileApps).not.toHaveBeenCalled()
+  expect(launchProfileApps).not.toHaveBeenCalled()
+})
+
+// Decision 5: once the close phase has run, a failed start no longer stops the
+// switch. The reply says the close phase ran, and names what happened.
+test('the reply names what the switch closed, started and failed to start (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  appNames.customapp3 = 'Overlay'
+  switchBetween([util(1)], [util(2), util(3)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  launchProfileApps.mockResolvedValue({
+    success: false,
+    error: 'Failed to launch Util3.exe: Windows denied permission to run it.',
+    launchedCount: 1,
+    skippedCount: 0,
+    failedCount: 1,
+    outcomes: [
+      { key: 'customapp2', path: util(2).path, status: 'started' },
+      {
+        key: 'customapp3',
+        path: util(3).path,
+        status: 'failed',
+        error: 'Windows denied permission to run it.'
+      }
+    ]
+  })
+
+  const result = await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
+
+  expect(result).toMatchObject({
+    success: false,
+    closePhaseRan: true,
+    closed: ['Util1'],
+    started: ['Util2'],
+    failedToStart: [{ name: 'Overlay', error: 'Windows denied permission to run it.' }]
+  })
+})
+
+test('an app the switch could not close is named, and not among the closed (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  appNames.customapp1 = 'Wheel Tool'
+  switchBetween([util(1)], [])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  killProfileApps.mockResolvedValue({
+    success: true,
+    closedCount: 0,
+    failedCount: 1,
+    failures: [{ appName: 'Util1.exe', appPath: util(1).path, reason: 'access_denied' }]
+  })
+
+  const result = await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
+
+  expect(result).toMatchObject({
+    success: true,
+    closed: [],
+    killFailures: [{ appName: 'Wheel Tool', appPath: util(1).path, reason: 'access_denied' }]
+  })
+})
+
+// Break-it review of #879 and Codex on #1137: the kill acts on one path per
+// image name, and an attempt can find nothing at its path. Calling either app
+// closed would be false, so only the paths the kill counted as closed are named.
+test('only apps the kill closed are named as closed (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const toolA = { key: 'customapp1', path: 'C:/A/tool.exe' }
+  const toolB = { key: 'customapp2', path: 'D:/B/tool.exe' }
+  appNames.customapp1 = 'Tool A'
+  appNames.customapp2 = 'Tool B'
+  switchBetween([toolA, toolB], [])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'tool.exe']),
+    succeeded: true
+  })
+  killProfileApps.mockResolvedValue({
+    success: true,
+    closedCount: 1,
+    failedCount: 0,
+    failures: [],
+    closedPaths: [toolA.path]
+  })
+
+  const result = await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
+
+  expect(result).toMatchObject({ success: true, closed: ['Tool A'] })
+})
+
+// The preview has the same blind spot the switch guards against: a prompt
+// answered while it reads the process list leaves an app it sees neither
+// running nor waiting. It says so, so the row asks main instead of taking the
+// bare save, and main then sees the app (#879).
+test('a prompt answered while the preview reads the process list is flagged (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
+  state.registerPendingElevatedHandoff(9205, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: util(1).path,
+    cancel: () => true
+  })
+  readRunningProcessNames.mockImplementationOnce(async () => {
+    state.unregisterPendingElevatedHandoff(9205)
+    return { processNames: new Set(['iracingui.exe']), succeeded: true }
+  })
+
+  await expect(
+    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ close: [], cancelPrompts: [], start: [], promptSettledDuringScan: true })
+})
+
+// Decision 3 hedges any app that may run as administrator. One that SimLauncher
+// started through a consent prompt does, and closing it will fail the same way.
+test('the plan marks an app SimLauncher started with administrator permission (#879)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const { normalizePathForComparison } = await import('../../src/main/utils')
+  state.adoptedCompanionOwners.set(normalizePathForComparison(util(1).path), {
+    path: util(1).path,
+    gameKey: 'iracing',
+    seenRunning: true,
+    startConfirmed: true
+  })
+
+  const plan = (await handlers['get-profile-switch-diff'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to'
+  )) as SwitchPreview
+
+  expect(plan.close).toEqual([{ id: idOf(util(1)), name: 'Util1', elevated: true }])
 })

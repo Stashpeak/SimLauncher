@@ -2137,6 +2137,65 @@ test('an unanswered consent prompt is not counted as started in the summary (#89
   }
 })
 
+// #879: the profile switch names each app in its toast, so a launch reports
+// what became of each entry, by slot, with the sentence a failure carries.
+test('launchProfileApps reports what became of each entry, by slot (#879)', async () => {
+  markExistingPath('C:/Tools/Broken.exe')
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { customapp1: 'C:/Tools/Broken.exe', simhub: 'C:/Tools/SimHub.exe' }
+  })
+  vi.mocked(await import('child_process')).spawn.mockImplementationOnce(() => {
+    throw new Error('spawn exploded')
+  })
+
+  const result = await launchProfileApps(sender, 'ac', [
+    { key: 'customapp1', path: 'C:/Tools/Broken.exe' },
+    { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
+  ])
+
+  expect(result.success).toBe(false)
+  expect(result.outcomes).toEqual([
+    {
+      key: 'customapp1',
+      path: 'C:/Tools/Broken.exe',
+      status: 'failed',
+      error: 'Windows could not start it. The log has details: Settings, About, Open logs folder.'
+    },
+    { key: 'simhub', path: 'C:/Tools/SimHub.exe', status: 'started' }
+  ])
+})
+
+// An app behind an unanswered prompt has not started, and nothing may say it
+// did (#779), so its outcome says it is waiting.
+test('an entry still behind its consent prompt is reported as waiting, not started (#879)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Tools/SimHub.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+    const { launchProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { admin: 'C:/Tools/Admin Tool.exe', simhub: 'C:/Tools/SimHub.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+
+    const resultPromise = launchProfileApps(sender, 'ac', [
+      { key: 'admin', path: 'C:/Tools/Admin Tool.exe' },
+      { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
+    ])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    const result = await resultPromise
+
+    expect(result.outcomes).toEqual([
+      { key: 'admin', path: 'C:/Tools/Admin Tool.exe', status: 'awaiting' },
+      { key: 'simhub', path: 'C:/Tools/SimHub.exe', status: 'started' }
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('launchProfileApps parses custom app arguments with quoted paths and escaped quotes', async () => {
   markExistingPath('C:/Tools/Custom Tool.exe')
   const { launchProfileApps } = await loadProcessModulesWithStore({
@@ -4054,6 +4113,32 @@ test('a companion the launch already saw running is claimed as observed (#853)',
   expect(adoptedCompanionOwners.size).toBe(0)
 })
 
+// CodeRabbit on #1137: an app this session started through a consent prompt is
+// the switch's sign that it may run as administrator (#879). A later Launch that
+// finds it already running re-claims it, and must keep that evidence, since no
+// new handoff will restore it.
+test('a re-claim of an app still running keeps the evidence it started elevated (#879)', async () => {
+  const { launchProfileApps, adoptedCompanionOwners } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+    },
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  markExistingPath('C:/Tools/SimHub.exe')
+  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '1234')
+  processNames.add('simhub.exe')
+  adoptedCompanionOwners.set('c:\\tools\\simhub.exe', {
+    path: 'C:/Tools/SimHub.exe',
+    gameKey: 'ac',
+    seenRunning: true,
+    startConfirmed: true
+  })
+
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+
+  expect(adoptedCompanionOwners.get('c:\\tools\\simhub.exe')?.startConfirmed).toBe(true)
+})
+
 // Codex on #853, the other half of the same record: the claim is asked about by
 // PATH, and the tick keys its answers by the path as configured. A path re-saved
 // in a different case or slash style would go unanswered, and an unanswered path
@@ -4805,6 +4890,45 @@ test('killProfileApps only kills the PID matching the requested executable path 
       })
     ])
   )
+})
+
+// #879: the profile switch names what it closed, so the kill reports the paths
+// it counted as closed. The second pass kills one path per image name, so a
+// second same-named exe at another path gets no attempt at all and is not one.
+test('killProfileApps reports the paths it closed, which leaves out a second same-named exe (#879)', async () => {
+  markExistingPath('C:/Tools/SimHub.exe')
+  markExistingPath('D:/Other/SimHub.exe')
+  processNames.add('simhub.exe')
+  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '4321')
+  registerProcess('D:/Other/SimHub.exe', 'simhub.exe', '9999')
+  const { killProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe', other: 'D:/Other/SimHub.exe' }
+  })
+
+  const result = await killProfileApps(
+    'ac',
+    killEntries('C:/Tools/SimHub.exe', 'D:/Other/SimHub.exe')
+  )
+
+  expect(result.closedPaths).toEqual(['C:/Tools/SimHub.exe'])
+})
+
+// Codex on #1137: an attempt is not a close. The app at the configured path had
+// already exited, and a same-named exe elsewhere keeps the image in the
+// tasklist, so the path-scoped kill found nothing and closed nothing.
+test('a kill that found nothing at its path does not report that path as closed (#879)', async () => {
+  markExistingPath('C:/Tools/SimHub.exe')
+  markExistingPath('D:/Other/SimHub.exe')
+  processNames.add('simhub.exe')
+  registerProcess('D:/Other/SimHub.exe', 'simhub.exe', '9999')
+  const { killProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+
+  const result = await killProfileApps('ac', killEntries('C:/Tools/SimHub.exe'))
+
+  expect(result.closedCount).toBe(0)
+  expect(result.closedPaths).toEqual([])
 })
 
 test('killProfileApps excludes processes with null executable paths when resolving PIDs', async () => {
@@ -8553,6 +8677,36 @@ test('finalizeKillAttempts treats a notFound attempt as closed and prunes the ru
   expect(result.failures).toEqual([])
   expect(runningProcesses.size).toBe(0)
   expect(unclosedProcesses.size).toBe(0)
+})
+
+// CodeRabbit on #1137: `closedCount` counts an attempt that found its app
+// already gone, because the image is gone either way. The profile switch names
+// what it closed, and that app it did not close, so `closedPaths` leaves it out
+// while a kill that did close an app is in it (#879).
+test('finalizeKillAttempts names as closed only the apps it closed, not ones already gone (#879)', async () => {
+  const { finalizeKillAttempts } = await loadProcessModules()
+
+  const result = await finalizeKillAttempts(
+    [
+      {
+        processName: 'gone.exe',
+        appPath: 'C:/Apps/Gone.exe',
+        gameKey: 'ac',
+        success: true,
+        notFound: true
+      },
+      {
+        processName: 'closed.exe',
+        appPath: 'C:/Apps/Closed.exe',
+        gameKey: 'ac',
+        success: true
+      }
+    ],
+    'ac'
+  )
+
+  expect(result.closedCount).toBe(2)
+  expect(result.closedPaths).toEqual(['C:/Apps/Closed.exe'])
 })
 
 test('finalizeKillAttempts prunes only the attempt path, not a same-named companion of another game (#677)', async () => {

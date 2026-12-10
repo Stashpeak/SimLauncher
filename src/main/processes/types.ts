@@ -64,6 +64,21 @@ export interface SkippedLaunchEntry {
   reason: SkippedLaunchReason
 }
 
+/**
+ * One entry a launch tried to start. `started` is a start known to have happened,
+ * an elevated one included once Windows reported it; `awaiting` is an elevated
+ * handoff whose consent prompt was still unanswered when the sequence ended, so
+ * nothing may be said to have started (#779). A handoff the sequence cancelled
+ * itself started nothing and has no outcome.
+ */
+export interface LaunchEntryOutcome {
+  key: string
+  path: string
+  status: 'started' | 'awaiting' | 'failed'
+  /** Why a failed start failed, as the sentence a Launch shows; absent for a denied prompt. */
+  error?: string
+}
+
 export interface LaunchResult {
   success: boolean
   message?: string
@@ -95,6 +110,12 @@ export interface LaunchResult {
   /** Entries excluded before spawn for an invalid/missing exe path (#639). NOT counted by `skippedCount`. */
   skipped?: SkippedLaunchEntry[]
   /**
+   * What became of each entry the sequence tried to start, in launch order, so
+   * a caller can name them (#879). Set when the loop ran to its end, whether it
+   * succeeded or not.
+   */
+  outcomes?: LaunchEntryOutcome[]
+  /**
    * True when a kill (Close Apps) aborted this sequence mid-flight (#670).
    * `success` is false in this case, but it is not a failure either — the
    * renderer should show a neutral "cancelled" toast, not an error toast.
@@ -115,6 +136,14 @@ export interface KillResult {
   closedCount: number
   failedCount: number
   failures: KillFailure[]
+  /**
+   * The paths this kill closed. Not an attempt that found nothing at its path,
+   * nor one that found its app already gone, which `closedCount` still counts;
+   * a second same-named exe at another path gets no attempt at all, since the
+   * image-name pass kills one path per name. The profile switch names as closed
+   * only these (#879).
+   */
+  closedPaths?: string[]
   /**
    * Consent prompts left on screen because this operation killed a pending
    * elevated handoff (#809). A count, not a sentence: the renderer composes the

@@ -319,7 +319,11 @@ type ProfileCommit = { success: true } | { success: false; reason: 'launch-activ
  * Synchronous from the read to the write. electron-store writes synchronously,
  * so nothing else in main can write profiles in between.
  */
-function commitProfileSet(gameKey: string, profileSet: StoredProfileSet): ProfileCommit {
+function commitProfileSet(
+  gameKey: string,
+  profileSet: StoredProfileSet,
+  reportStranded: (count: number) => void = reportStrandedConsentPrompts
+): ProfileCommit {
   // Computed BEFORE the write, because the outgoing side only exists on disk
   // until the write below replaces it.
   const leavingKeys = getProfileSwitchLeavingKeys(gameKey, profileSet)
@@ -356,8 +360,9 @@ function commitProfileSet(gameKey: string, profileSet: StoredProfileSet): Profil
   // disagree and the handoff outlive the switch (Codex P2 on #842).
   //
   // Killing a host does NOT remove its consent prompt, so the count of those
-  // killed goes to the renderer, which explains the dead dialog (#809).
-  reportStrandedConsentPrompts(cancelDepartingHandoffs(gameKey, leavingKeys))
+  // killed goes to the renderer, which explains the dead dialog (#809). Pushed,
+  // unless the caller says it reports the count itself.
+  reportStranded(cancelDepartingHandoffs(gameKey, leavingKeys))
   notifyStoreConfigChanged({ reason: 'save-profile', keys: ['profiles'] })
   // Republish so a tracking toggle takes effect on save rather than on the
   // next poll (#591). Saving a profile changes which processes are surfaced
@@ -620,8 +625,19 @@ export function registerConfigHandlers(): void {
     if (!nextSet) {
       return { success: false, reason: 'profile-missing', profileSet: storedSet }
     }
-    const commit = commitProfileSet(gameKey, nextSet)
-    return { ...commit, profileSet: commit.success ? nextSet : storedSet }
+    // Returned rather than pushed. The switch's own toast says it, so a screen
+    // reader hears one announcement: a pushed toast is a second write to the
+    // same live region, and only the last one is read (#879). This handler has
+    // one caller, which reads it.
+    let strandedConsentPrompts = 0
+    const commit = commitProfileSet(gameKey, nextSet, (count) => {
+      strandedConsentPrompts = count
+    })
+    return {
+      ...commit,
+      profileSet: commit.success ? nextSet : storedSet,
+      ...(strandedConsentPrompts > 0 ? { strandedConsentPrompts } : {})
+    }
   })
 
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {

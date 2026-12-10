@@ -6,9 +6,18 @@ import {
   getProfileLaunchEntryId,
   hasStoredNamedProfile
 } from '../profiles'
-import { planProfileSwitch, selectEntriesToStart } from '../profileSwitchPlan'
+import {
+  PROFILE_SWITCH_CHANGED_ERROR,
+  describeProfileSwitchPlan,
+  getSwitchEntryName,
+  isProfileSwitchConfirmed,
+  planProfileSwitch,
+  selectEntriesToStart
+} from '../profileSwitchPlan'
 import {
   type KillResult,
+  type LaunchResult,
+  type ProfileLaunchEntry,
   cancelDepartingHandoffs,
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs,
@@ -26,7 +35,7 @@ import {
   unsubscribeRunningApps
 } from '../processes'
 import { KNOWN_GAME_KEYS } from '../store'
-import { isValidExePath } from '../utils'
+import { isValidExePath, pathsEqual } from '../utils'
 
 /**
  * Returns an error payload when `gameKey` is not a recognised game identifier,
@@ -87,6 +96,52 @@ function handleWithSettleWindow<Args extends unknown[], Result extends object>(
     const settleRemainingMs = getLaunchSettleRemainingMs()
     return settleRemainingMs > 0 ? { ...result, settleRemainingMs } : result
   })
+}
+
+/**
+ * What a switch's close phase did, for its reply (#879). `closePhaseRan` is what
+ * tells the renderer the switch has to be saved whatever the start phase does,
+ * because the leaving apps are gone and leaving the profile unchanged would be
+ * the half switch decision 9 of #875 forbids (decision 5). The apps are named,
+ * and a kill failure carries the app's name rather than its file name.
+ */
+function describeClosePhase(
+  entriesToStop: ProfileLaunchEntry[],
+  killResult: KillResult | undefined,
+  strandedConsentPrompts: number
+) {
+  const closedPaths = killResult?.closedPaths ?? []
+  const entryAt = (appPath: string) =>
+    entriesToStop.find((entry) => pathsEqual(entry.path, appPath))
+  return {
+    closePhaseRan: true as const,
+    // Only what the kill closed. An attempt that found nothing at its path
+    // (Codex on #1137) or found the app already gone (CodeRabbit) closed
+    // nothing, and a second same-named exe gets no attempt at all (break-it
+    // review of #879).
+    closed: entriesToStop
+      .filter((entry) => closedPaths.some((closedPath) => pathsEqual(closedPath, entry.path)))
+      .map(getSwitchEntryName),
+    failedCount: killResult?.failedCount,
+    killFailures: killResult?.failures.map((failure) => {
+      const entry = entryAt(failure.appPath)
+      return entry ? { ...failure, appName: getSwitchEntryName(entry) } : failure
+    }),
+    // A switch can cancel a pending elevated handoff, which strands its consent
+    // prompt. Without this the count dies here and the user is never told (#809).
+    strandedConsentPrompts: strandedConsentPrompts || undefined
+  }
+}
+
+/** The entries a launch started, and the ones it failed to start with why, by name (#879). */
+function describeStartPhase(result: LaunchResult) {
+  const outcomes = result.outcomes ?? []
+  return {
+    started: outcomes.filter((outcome) => outcome.status === 'started').map(getSwitchEntryName),
+    failedToStart: outcomes
+      .filter((outcome) => outcome.status === 'failed')
+      .map((outcome) => ({ name: getSwitchEntryName(outcome), error: outcome.error }))
+  }
 }
 
 export function registerLaunchHandlers(): void {
@@ -194,19 +249,25 @@ export function registerLaunchHandlers(): void {
       }
 
       // The same plan the switch acts on, so the dialog cannot describe a
-      // different operation from the one it authorises (#876). A leaving app
-      // still behind its consent prompt is a stop: the switch cancels it.
+      // different operation from the one it authorises (#876). By name, with
+      // the ids the switch is confirmed by (#879).
       const plan = await planProfileSwitch(gameKey, fromProfileId, toProfileId)
-      return {
-        toStopCount: plan.close.length + plan.cancelPrompts.length,
-        toStartCount: plan.start.length
-      }
+      return describeProfileSwitchPlan(gameKey, plan)
     }
   )
 
   handleWithSettleWindow(
     'switch-profile-apps',
-    async (event, gameKey: string, fromProfileId: string, toProfileId: string) => {
+    async (
+      event,
+      gameKey: string,
+      fromProfileId: string,
+      toProfileId: string,
+      // The apps the user confirmed the switch would close, by launch entry
+      // identity, from the plan the dialog showed. A switch that asked nothing
+      // sends none (#879, decision 6).
+      confirmedEntryIds: unknown = []
+    ) => {
       const validationError = validateGameKey(gameKey)
       if (validationError) {
         return validationError
@@ -215,6 +276,13 @@ export function registerLaunchHandlers(): void {
       const profileIdValidationError = validateProfileIds(fromProfileId, toProfileId)
       if (profileIdValidationError) {
         return profileIdValidationError
+      }
+
+      if (
+        !Array.isArray(confirmedEntryIds) ||
+        !confirmedEntryIds.every((entryId) => typeof entryId === 'string')
+      ) {
+        return { success: false, error: 'Invalid argument' }
       }
 
       // Before anything is closed (#843). The entry builder below resolves an
@@ -258,6 +326,19 @@ export function registerLaunchHandlers(): void {
       // registered to abort (#716, #670 residual).
       const launchController = registerActiveLaunch(gameKey)
       try {
+        // The plan the dialog was built from, asked again now (#876), and
+        // BEFORE anything is cancelled or closed, because the switch acts only
+        // on what the user confirmed (#879, decision 6). An app that stopped
+        // since the dialog is simply not closed; one that started since stops
+        // the switch with nothing closed, and the renderer says so instead of
+        // asking again. Leaving slots are matched by `{key, path}`, not by path
+        // alone: two slots on one exe carry different `appArgs` (#357), so
+        // moving an exe between slots is a stop and a start.
+        const plan = await planProfileSwitch(gameKey, fromProfileId, toProfileId)
+        if (!isProfileSwitchConfirmed(plan, confirmedEntryIds)) {
+          return { success: false, changed: true, error: PROFILE_SWITCH_CHANGED_ERROR }
+        }
+
         // The leaving slots' pending prompts die BEFORE anything of the incoming
         // profile starts. Left to `save-profile`, which the renderer only calls
         // once this handler has returned, they outlived the incoming launch,
@@ -269,17 +350,13 @@ export function registerLaunchHandlers(): void {
         // Slot membership, the rule `save-profile` uses, not launch entries: a
         // slot whose path was cleared builds no entry, and its prompt would then
         // outlive the incoming launch after all (CodeRabbit on #1128). The plan
-        // counts these prompts by the same rule (#876).
+        // counts these prompts by the same rule (#876). Synchronous with the
+        // plan's own read of them, so a prompt cannot be answered in between.
         const departedPromptCount = cancelDepartingHandoffs(
           gameKey,
           getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId),
           { except: launchController }
         )
-        // The plan the dialog was built from, asked again now (#876). Leaving
-        // slots are matched by `{key, path}`, not by path alone: two slots on
-        // one exe carry different `appArgs` (#357), so moving an exe between
-        // slots is a stop and a start.
-        const plan = await planProfileSwitch(gameKey, fromProfileId, toProfileId)
         const entriesToStop = plan.close
         let killResult: KillResult | undefined
 
@@ -299,8 +376,11 @@ export function registerLaunchHandlers(): void {
 
         // Each killed host left its consent prompt on screen (#809), whether
         // the leaving cancel above or the kill phase got to it.
-        const strandedConsentPrompts =
-          departedPromptCount + (killResult?.strandedConsentPrompts ?? 0) || undefined
+        const closePhase = describeClosePhase(
+          entriesToStop,
+          killResult,
+          departedPromptCount + (killResult?.strandedConsentPrompts ?? 0)
+        )
 
         const { processNames: processNamesAfterStop } = await readRunningProcessNames()
         // Re-verified rather than reusing the pre-switch answer: the kill phase
@@ -328,25 +408,21 @@ export function registerLaunchHandlers(): void {
           // profile switch the user just cancelled (#716 Codex P2).
           if (launchController.signal.aborted) {
             return {
+              ...closePhase,
               success: false,
               cancelled: true,
               message: 'Launch cancelled: closed apps instead.',
               launchedCount: 0,
-              skippedCount: 0,
-              failedCount: killResult?.failedCount,
-              killFailures: killResult?.failures,
-              strandedConsentPrompts
+              skippedCount: 0
             }
           }
 
           return {
+            ...closePhase,
             success: true,
             message: killResult?.message,
             launchedCount: 0,
-            skippedCount: 0,
-            failedCount: killResult?.failedCount,
-            killFailures: killResult?.failures,
-            strandedConsentPrompts
+            skippedCount: 0
           }
         }
 
@@ -372,14 +448,13 @@ export function registerLaunchHandlers(): void {
           profileId: toProfileId
         })
 
+        // A failed start no longer undoes anything: the close phase ran, so the
+        // renderer saves the switch and reports the failure (#879, decision 5).
         return {
           ...launchResult,
-          failedCount: (launchResult.failedCount || 0) + (killResult?.failedCount || 0),
-          killFailures: killResult?.failures,
-          // A switch can cancel a pending elevated handoff, which strands its
-          // consent prompt. Without this the count dies here and the user is
-          // never told (#809).
-          strandedConsentPrompts
+          ...closePhase,
+          ...describeStartPhase(launchResult),
+          failedCount: (launchResult.failedCount || 0) + (killResult?.failedCount || 0)
         }
       } finally {
         unregisterActiveLaunch(gameKey, launchController)

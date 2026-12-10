@@ -77,6 +77,7 @@ beforeAll(() => {
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
+import { CLOSING_PLAN } from './switchPlanFixtures'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
 
@@ -155,7 +156,7 @@ beforeEach(() => {
   saveProfileSetMock.mockResolvedValue(undefined)
   // Something to stop and start, so the switch asks first.
   getProfileSwitchDiffMock.mockReset()
-  getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
+  getProfileSwitchDiffMock.mockResolvedValue(CLOSING_PLAN)
 })
 
 afterEach(() => {

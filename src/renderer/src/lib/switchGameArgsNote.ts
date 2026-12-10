@@ -31,5 +31,7 @@ export function getSwitchGameArgsNote(
     return null
   }
 
-  return `Its game arguments apply the next time ${game.name} launches.`
+  // Worded for the toast that names the switch's apps around it (#879): "Its"
+  // read as the last app named.
+  return `New game arguments apply the next time ${game.name} launches.`
 }

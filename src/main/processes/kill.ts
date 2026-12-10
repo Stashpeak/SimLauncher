@@ -470,9 +470,10 @@ export async function finalizeKillAttempts(
   // neither a success nor a failure: counting it reported one process as two
   // whenever a sibling had already covered it, and subtracting it separately
   // could deduct the same attempt twice (Codex P2 on #818).
-  const closedCount = finalizedAttempts.filter(
+  const closedAttempts = finalizedAttempts.filter(
     (attempt) => !hasFailedToClose(attempt) && !attempt.closedNothing
-  ).length
+  )
+  const closedCount = closedAttempts.length
   const failures: KillFailure[] = failedAttempts.map((attempt) => {
     const appPath = attempt.appPath || attempt.processName
     return {
@@ -489,6 +490,13 @@ export async function finalizeKillAttempts(
         ? `Closed ${closedCount} companion app${closedCount === 1 ? '' : 's'}.`
         : undefined,
     closedCount,
+    // By path, for the profile switch, which names what it closed (#879). Not
+    // an attempt that found its app already gone: `closedCount` counts it,
+    // since the image is gone either way, but this kill did not close it
+    // (CodeRabbit on #1137).
+    closedPaths: closedAttempts.flatMap((attempt) =>
+      attempt.appPath && !attempt.notFound ? [attempt.appPath] : []
+    ),
     failedCount: failedAttempts.length,
     failures
   }

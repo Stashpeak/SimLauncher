@@ -6,7 +6,7 @@ import { getSwitchGameArgsNote } from '../../src/renderer/src/lib/switchGameArgs
 // would give the game different arguments, the switch toast says when they
 // apply. The note is a sentence folded into that one toast (GameRow).
 const LMU = { name: 'Le Mans Ultimate' }
-const NOTE = 'Its game arguments apply the next time Le Mans Ultimate launches.'
+const NOTE = 'New game arguments apply the next time Le Mans Ultimate launches.'
 
 describe('getSwitchGameArgsNote', () => {
   test('notes different arguments while the game runs', () => {

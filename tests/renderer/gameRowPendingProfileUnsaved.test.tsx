@@ -77,7 +77,7 @@ vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: (...args: unknown[]) => h.launchProfile(...(args as [])),
   killLaunchedApps: vi.fn(),
   relaunchMissingProfile: vi.fn(),
-  getProfileSwitchDiff: vi.fn(async () => ({ toStopCount: 0, toStartCount: 0 })),
+  getProfileSwitchDiff: vi.fn(async () => ({ close: [], cancelPrompts: [], start: [] })),
   switchProfileApps: vi.fn(),
   getFileIcon: vi.fn(async () => ''),
   browsePath: vi.fn()

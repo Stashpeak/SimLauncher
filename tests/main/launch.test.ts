@@ -255,6 +255,10 @@ test('validateProfileIds accepts string profile ids', async () => {
   expect(validateProfileIds('base', 'race')).toBeUndefined()
 })
 
+// The leaving slot of the two tests below, as the confirmation hands it to the
+// switch: the user confirmed closing it (#879).
+const LEAVING_SLOT_ID = 'customapp1 c:/tools/shared utility.exe'
+
 test('switch-profile-apps stops and relaunches when a slot moves to a new key but keeps the same exe', async () => {
   // Regression for #397: after the #357 key-based arg refactor, switching a
   // utility from one slot/key to another while keeping the same .exe used to
@@ -281,7 +285,7 @@ test('switch-profile-apps stops and relaunches when a slot moves to a new key bu
   const { __ipcHandlers } = await loadElectronMock()
   const handler = __ipcHandlers['switch-profile-apps']
   const sender = { isDestroyed: () => false, send: vi.fn() } as unknown as WebContents
-  await handler({ sender } as never, 'ac', 'from', 'to')
+  await handler({ sender } as never, 'ac', 'from', 'to', [LEAVING_SLOT_ID])
 
   // The whole ENTRY, not the bare path. This test is the same-exe slot move, so
   // it is exactly the case where flattening to a path loses the only thing that
@@ -326,7 +330,7 @@ test('switch-profile-apps relaunches the incoming slot even when its exe is stil
   const { __ipcHandlers } = await loadElectronMock()
   const handler = __ipcHandlers['switch-profile-apps']
   const sender = { isDestroyed: () => false, send: vi.fn() } as unknown as WebContents
-  await handler({ sender } as never, 'ac', 'from', 'to')
+  await handler({ sender } as never, 'ac', 'from', 'to', [LEAVING_SLOT_ID])
 
   expect(mocks.launchProfileApps).toHaveBeenCalledWith(
     sender,

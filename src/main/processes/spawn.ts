@@ -27,6 +27,7 @@ import {
   getGameDisplayName
 } from './launchSummary'
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
+import { describeLaunchOutcomes } from './launchOutcomes'
 import {
   adoptedCompanionOwners,
   confirmClaimedStart,
@@ -437,7 +438,14 @@ export async function launchProfileApps(
           // not looked yet".
           seenRunning:
             runningPaths.has(entry.path) ||
-            (adoptedCompanionOwners.get(claimKey)?.seenRunning ?? false)
+            (adoptedCompanionOwners.get(claimKey)?.seenRunning ?? false),
+          // The evidence that the running copy started through a consent
+          // prompt outlives a re-claim of that same live app, since no new
+          // handoff will restore it. The switch reads it to hedge a close
+          // (#879, CodeRabbit on #1137). An app not running now is a new copy.
+          ...(runningPaths.has(entry.path) && adoptedCompanionOwners.get(claimKey)?.startConfirmed
+            ? { startConfirmed: true }
+            : {})
         })
       })
     }
@@ -663,6 +671,10 @@ export async function launchProfileApps(
       const fate = elevatedFate(result)
       return fate === 'survived' || fate === 'unknown'
     })
+    // By entry, for the profile switch, whose toast names the apps (#879).
+    const outcomes = describeLaunchOutcomes(appsToLaunch, launchResults, elevatedFate, (id) =>
+      lateElevatedOutcomes.get(id)
+    )
 
     if (failedResults.length > 0) {
       const firstFailure = failedResults[0]
@@ -678,7 +690,8 @@ export async function launchProfileApps(
         skippedCount,
         elevatedCount: standingElevated.length,
         failedCount: failedResults.length,
-        skipped
+        skipped,
+        outcomes
       }
     }
 
@@ -724,7 +737,8 @@ export async function launchProfileApps(
       launchedCount,
       skippedCount,
       elevatedCount: standingElevated.length,
-      skipped
+      skipped,
+      outcomes
     }
   } finally {
     if (launchedAny) {

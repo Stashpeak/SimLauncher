@@ -274,10 +274,13 @@ export function NotifyProvider({ children }: { children: ReactNode }): ReactNode
 
   // Here rather than at the profile-switching callers because cancelling a
   // pending elevated launch is a side effect of switching, not the thing the
-  // user asked for, and the four callers that can trigger it have no reason to
+  // user asked for, and the callers that can trigger it have no reason to
   // suspect they owe the user a message (#782). Main pushes the count; this is
   // the surface that composes the wording, like the tray's native dialog does
-  // for the same count on the Close Apps path.
+  // for the same count on the Close Apps path. The row's switch is the
+  // exception: `set-active-profile` returns the count to it, because the switch
+  // has a toast of its own and two would overwrite each other in the live
+  // region (#879).
   useEffect(() => {
     return onStrandedConsentPrompts((count: number) => {
       const message = formatStrandedConsentPrompts(count)

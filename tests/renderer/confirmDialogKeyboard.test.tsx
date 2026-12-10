@@ -260,3 +260,46 @@ describe('ConfirmDialog forms (#1047)', () => {
     }
   })
 })
+
+// #879: the profile switch's question starts on Keep Current so that Enter
+// closes nothing. Starting focus there is not enough: a click on the message
+// text moves focus out of the buttons, and Enter then fell through to the
+// default-confirm shortcut and closed the apps. A dialog that starts on its
+// Cancel takes Cancel as its default as well.
+describe('ConfirmDialog that starts on Cancel (#879)', () => {
+  beforeEach(() => {
+    onSave.mockClear()
+    onCancel.mockClear()
+  })
+
+  test('Enter with focus outside the buttons cancels instead of confirming', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <ConfirmDialog
+          isOpen
+          title='Switch to "VR"?'
+          message="This closes SimHub."
+          saveLabel="Switch Profile"
+          cancelLabel="Keep Current"
+          initialFocus="cancel"
+          onSave={onSave}
+          onCancel={onCancel}
+        />
+      )
+    })
+    try {
+      const dialog = document.querySelector('[role="alertdialog"]')
+      if (!dialog) throw new Error('Dialog not found')
+      pressKey(dialog, 'Enter')
+
+      expect(onSave).not.toHaveBeenCalled()
+      expect(onCancel).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+})
