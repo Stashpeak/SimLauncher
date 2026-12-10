@@ -798,13 +798,39 @@ async function requestGracefulCloseForTargets(
   await wait(GRACEFUL_CLOSE_WINDOW_MS)
 }
 
+/**
+ * A copy of targets resolved earlier, without any that has since become a
+ * configured game exe or a secondary.
+ *
+ * The resolver never returns those: a secondary is the game, never a target
+ * (#932), and neither is a configured game path. A snapshot taken 15 seconds
+ * earlier must not get past that rule because another game was set up inside
+ * the window. Filters that can only remove a target cannot add an app the
+ * session never had, which is what the snapshot is for (#827).
+ */
+function withoutConfiguredGameExes(
+  targets: ReadonlyMap<string, CompanionTarget>
+): Map<string, CompanionTarget> {
+  const gameExePaths = getConfiguredGameExePaths()
+  const isConfiguredSecondary = getConfiguredSecondaryMatcher()
+  return new Map(
+    Array.from(targets).filter(([, target]) =>
+      target.scope === 'name'
+        ? !isConfiguredSecondary(target.processName)
+        : !isConfiguredSecondary(target.appPath) &&
+          !gameExePaths.has(normalizePathForComparison(target.appPath))
+    )
+  )
+}
+
 export interface KillLaunchedAppsOptions {
   /**
    * Close these configured companions instead of resolving them now. Auto-close
    * passes the targets it resolved when it armed: a profile edited inside its
    * window must neither add an app the session never had nor spare one it had
    * (#827, decision 8). Copied before use, because the close deletes the
-   * targets a tracked child already covers.
+   * targets a tracked child already covers, and anything that has become a
+   * game exe since is dropped (`withoutConfiguredGameExes`).
    *
    * Only the configured companions. What SimLauncher launched itself for this
    * game is still read from `runningProcesses`, which a profile edit does not
@@ -874,7 +900,7 @@ async function closeLaunchedApps(
   const { processNames } = await readRunningProcessNames()
   const isGameProcess = createLaunchedGameGuard()
   const companionTargets = options.companionTargets
-    ? new Map(options.companionTargets)
+    ? withoutConfiguredGameExes(options.companionTargets)
     : getProfileCompanionTargets(gameKey)
   // Thunks, not promises. A `killProcessTree(...)` expression starts the kill
   // the moment it is evaluated, so building the list eagerly would force-kill

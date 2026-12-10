@@ -5040,6 +5040,24 @@ test('a close given its targets acts on them, not on the profile as edited since
   expect(taskkillArgs()).not.toContainEqual(SIMHUB_PID_KILL)
 })
 
+// The resolver never returns a configured game exe or a secondary (#932), and
+// a snapshot must not get past that because another game was set up inside the
+// window.
+test('a target that became a configured game exe since arming is not closed (#827)', async () => {
+  const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+    profiles: SIMHUB_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  const armedTargets = getProfileCompanionTargets('ac')
+
+  storeData.gamePaths = { acc: 'C:/Tools/SimHub.exe' }
+  runBothCompanions()
+
+  await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+  expect(taskkillArgs()).not.toContainEqual(SIMHUB_PID_KILL)
+})
+
 test('control: a close without targets resolves the profile as it is now (#827)', async () => {
   const { killLaunchedApps } = await loadProcessModulesWithStore({
     profiles: SIMHUB_ONLY,

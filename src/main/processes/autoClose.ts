@@ -167,8 +167,19 @@ function getArmedGameExeNames(gameKey: string): Set<string> {
  * nothing here either. Contention (`hasContestedExeName`) is still judged on
  * the configured names: that is about what the user has set up now.
  */
-function getWatchedExeNames(gameKey: string, evidence?: GameSessionEvidence): Set<string> {
-  return new Set([...(evidence?.exeNames ?? []), ...getArmedGameExeNames(gameKey)])
+function getWatchedExeNames(gameKey: string, sessionNames?: Iterable<string>): Set<string> {
+  return new Set([...(sessionNames ?? []), ...getArmedGameExeNames(gameKey)])
+}
+
+/**
+ * The names this game's session has watched: from its evidence while it runs,
+ * and from the pending close once it has ended, since arming consumes the
+ * evidence. Without the second, a game that comes back inside the window under
+ * a name only the session knew (a path repointed mid-session) would not cancel
+ * the close the way one under its configured name does.
+ */
+function getSessionExeNames(gameKey: string): ReadonlySet<string> | undefined {
+  return gamesSeenRunning.get(gameKey)?.exeNames ?? pendingAutoCloses.get(gameKey)?.armed.exeNames
 }
 
 /**
@@ -275,10 +286,7 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
   // After the read, so a name configured while it was in flight is looked for
   // too. Also what the evidence is restored with below, so a session that turns
   // out not to be over keeps every name it watched.
-  const exeNames = getWatchedExeNames(gameKey, {
-    since: armed.seenRunningSince,
-    exeNames: armed.exeNames
-  })
+  const exeNames = getWatchedExeNames(gameKey, armed.exeNames)
   const evidence: GameSessionEvidence = { since: armed.seenRunningSince, exeNames }
 
   // "We could not look" is not "it is gone". Skip this close rather than act on
@@ -303,8 +311,15 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
 
   // Any one of them still up means the session is not over: a relaunch, or a
   // restart we never saw stop in a scan. Not an exit.
+  //
+  // The evidence goes back only if nothing superseded the session during the
+  // read, for the same reason as the failed read above: a launch registered in
+  // it cleared the marker on purpose, and restoring it would hand the new
+  // launch the old session's clock, so MIN_SESSION_MS would already be met.
   if (isAnyRunning(exeNames, processNames)) {
-    gamesSeenRunning.set(gameKey, evidence)
+    if (isSameArming(gameKey, armed)) {
+      gamesSeenRunning.set(gameKey, evidence)
+    }
     return
   }
 
@@ -380,7 +395,7 @@ export const observeProcessScan: ProcessScanObserver = ({
     }
 
     const seen = gamesSeenRunning.get(gameKey)
-    const exeNames = getWatchedExeNames(gameKey, seen)
+    const exeNames = getWatchedExeNames(gameKey, getSessionExeNames(gameKey))
     if (exeNames.size === 0) {
       return
     }
@@ -451,14 +466,16 @@ export function describeAutoClose(now = performance.now()) {
       armed: isAutoCloseArmed(gameKey),
       contestedExeName: hasContestedExeName(gameKey),
       // What the observer looks for, the session's names included (#874).
-      watchedExeNames: Array.from(getWatchedExeNames(gameKey, seen)),
+      watchedExeNames: Array.from(getWatchedExeNames(gameKey, getSessionExeNames(gameKey))),
       seenRunningForMs: seen === undefined ? undefined : now - seen.since,
       pendingClose: pending && {
         firesInMs: Math.max(0, pending.deadline - now),
         armedProfileId: pending.armed.profileId,
         armedExeNames: Array.from(pending.armed.exeNames),
         armedLaunchGeneration: pending.armed.launchGeneration,
-        // What the close will act on, resolved when it armed (#827).
+        // The configured companions the close will look for, resolved when it
+        // armed (#827). Only those found running are closed, along with what
+        // SimLauncher launched for this game, which is read when it fires.
         armedCloseTargets: Array.from(pending.armed.companionTargets.values(), (target) =>
           target.scope === 'name' ? target.processName : target.appPath
         ),

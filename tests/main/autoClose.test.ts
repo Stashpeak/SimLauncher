@@ -1023,6 +1023,57 @@ describe('a configuration change while the game runs (#874)', () => {
   })
 })
 
+// The restore after a final read that finds the game running used to have no
+// supersession check, unlike the failed-read restore. A launch registered
+// during that read then got the old session's clock back, and its own exit
+// armed a close before MIN_SESSION_MS.
+test("a launch during the final read does not inherit the ended session's clock (#874)", async () => {
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths: AC_GAME_PATHS
+  })
+  readRunningProcessNamesMock.mockImplementationOnce(async () => {
+    startLaunch('ac')
+    return RUNNING
+  })
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+  endLaunch('ac')
+
+  // The new session runs for a moment and exits: too short to be one.
+  observeProcessScan(RUNNING)
+  await advance(1000)
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+test('a game back inside the window under a name only its session knew cancels the close (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  gamePaths.ac = 'C:/Games/other.exe'
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  // Back under the old name for a scan, then gone again before the timer.
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
 // #827, decision 8: the close acts on the companions resolved when it armed,
 // not on the profile as edited inside the window. The kill side of the seam
 // (the targets are used as given) is covered in processes.test.ts.
