@@ -423,9 +423,10 @@ export function GameRow({
       // The commit is what cancels a pending UAC handoff the outgoing profile
       // leaves behind, and it is reached on every switch, including the ones
       // that skip `switchProfileApps` entirely because the diff is empty
-      // (#782). The stranded-prompt note is not read back from it: main pushes
-      // it to the toast layer itself, because three other callers change the
-      // active profile the same way and none of them would think to look.
+      // (#782). The count of prompts it strands comes back in its reply and is
+      // said in this switch's one toast (#879). The other callers that change
+      // the active profile, through `save-profile` and `save-profiles`, get it
+      // pushed to the toast layer instead.
       //
       // Only the id is sent, never the set read above (#1130). That copy is
       // from before `switchProfileApps`, which can run for seconds, and saving
