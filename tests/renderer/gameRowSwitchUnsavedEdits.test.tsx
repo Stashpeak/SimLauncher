@@ -20,7 +20,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 const notifyMock = vi.fn()
 
-const getProfileSwitchDiffMock = vi.fn(async () => ({ toStopCount: 1, toStartCount: 0 }))
+const getProfileSwitchDiffMock = vi.fn(async () => switchPlan({ close: ['SimHub'] }))
 const switchProfileAppsMock = vi.fn(async () => ({ success: true }))
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
@@ -142,6 +142,7 @@ beforeAll(() => {
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
+import { switchPlan } from './switchPlanFixtures'
 import { AppDirtyProvider, useAppDirty } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { LaunchLockHandle } from '../../src/renderer/src/hooks/useLaunchBlock'
 import type { Game } from '../../src/renderer/src/lib/config'
@@ -266,7 +267,7 @@ beforeEach(() => {
   currentSet = { activeProfileId: 'p1', profiles: [RACE_DAY, ENDURANCE] }
   menuState = { newProfileFormOpen: false, newProfileName: '' }
   dirtyScope = null
-  getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 0 })
+  getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
   refreshRunningStateMock.mockResolvedValue(undefined)
   switchProfileAppsMock.mockResolvedValue({ success: true })
 })
@@ -327,7 +328,7 @@ describe('a profile switch with unsaved edits in the editor asks first (#924)', 
     expect(saveProfileMock).not.toHaveBeenCalled()
     expect(currentSet.profiles.find((profile) => profile.id === 'p1')).toEqual(RACE_DAY)
     expect(dirtyScope).toBeNull()
-    expect(notifyMock).toHaveBeenCalledWith('Switched to Endurance', 'success', undefined)
+    expect(notifyMock).toHaveBeenCalledWith('Switched to Endurance', 'success', 3000)
   })
 
   test('Save writes the edit to the profile being left, then switches', async () => {
@@ -380,8 +381,9 @@ describe('a running switch: the edits question, then the switch confirmation (#9
     await clickProfile('Endurance')
 
     await answer('Discard & Switch')
-    // The running switch's own confirmation, as it reads before #879.
-    expect(dialog()?.textContent).toContain('Switch to "Endurance" while the game is running?')
+    // The running switch's own confirmation, which names what it closes (#879).
+    expect(dialog()?.textContent).toContain('Switch to "Endurance"?')
+    expect(dialog()?.textContent).toContain('This closes SimHub.')
     await answer('Keep Current')
 
     expect(switchProfileAppsMock).not.toHaveBeenCalled()
@@ -473,7 +475,7 @@ describe('nothing else ends or undoes a switch while it runs (bots on #1136)', (
 
   // CodeRabbit: a second pick ended the first switch's lock in its finally.
   test('a second pick while a switch runs is turned away and leaves the lock on', async () => {
-    getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 0, toStartCount: 0 })
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan())
     let finishRefresh: () => void = () => {}
     refreshRunningStateMock.mockImplementationOnce(
       () => new Promise<void>((resolve) => (finishRefresh = resolve))

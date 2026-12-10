@@ -602,6 +602,17 @@ export function getUnclosedProcessKey(
   return `${gameKey || 'unknown'}:${pathPart}`
 }
 
+/**
+ * A close of `appPath` for `gameKey` already failed because Windows denied it,
+ * which is how the app shows a lock icon in the row's strip. The profile switch
+ * asks this before it promises to close the app (#879): the app may be running
+ * as administrator, and SimLauncher cannot close it then.
+ */
+export function isMarkedElevated(gameKey: string, appPath: string): boolean {
+  const entry = unclosedProcesses.get(getUnclosedProcessKey(gameKey, appPath, getExeName(appPath)))
+  return entry !== undefined && (entry.elevated ?? entry.reason === 'access_denied')
+}
+
 export function dismissAppIcon(appPath: string, gameKey?: string): void {
   const normalizedPath = normalizePathForComparison(appPath)
   processNameMismatchWarnings.delete(normalizedPath)

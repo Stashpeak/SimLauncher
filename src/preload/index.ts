@@ -29,8 +29,19 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.invoke('relaunch-missing-profile', gameKey),
   getProfileSwitchDiff: (gameKey: string, fromProfileId: string, toProfileId: string) =>
     ipcRenderer.invoke('get-profile-switch-diff', gameKey, fromProfileId, toProfileId),
-  switchProfileApps: (gameKey: string, fromProfileId: string, toProfileId: string) =>
-    ipcRenderer.invoke('switch-profile-apps', gameKey, fromProfileId, toProfileId),
+  switchProfileApps: (
+    gameKey: string,
+    fromProfileId: string,
+    toProfileId: string,
+    confirmedEntryIds: string[]
+  ) =>
+    ipcRenderer.invoke(
+      'switch-profile-apps',
+      gameKey,
+      fromProfileId,
+      toProfileId,
+      confirmedEntryIds
+    ),
   browsePath: (inputId: string) => ipcRenderer.invoke('browse-path', inputId),
   onAppLaunchError: (cb: (data: unknown) => void) => {
     const handler = (_: unknown, data: unknown) => cb(data)

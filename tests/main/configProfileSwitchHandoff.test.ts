@@ -125,14 +125,32 @@ const saveProfile = (gameKey: string, profileSet: unknown) =>
 const SWITCH_CHANNELS = ['save-profile', 'set-active-profile'] as const
 type SwitchChannel = (typeof SWITCH_CHANNELS)[number]
 
-function switchProfile(
+// The counts `set-active-profile` returned. It returns them instead of pushing
+// them: its one caller, the row's switch, says them in its own toast, and a
+// pushed toast would overwrite that one in the live region (#879).
+const returnedStrandedCounts: number[] = []
+
+async function switchProfile(
   channel: SwitchChannel,
   gameKey: string,
   next: { activeProfileId: string }
 ): Promise<unknown> {
-  return channel === 'save-profile'
-    ? saveProfile(gameKey, next)
-    : invoke('set-active-profile', gameKey, next.activeProfileId)
+  if (channel === 'save-profile') return saveProfile(gameKey, next)
+  const reply = await invoke('set-active-profile', gameKey, next.activeProfileId)
+  const count = (reply as { strandedConsentPrompts?: number } | undefined)?.strandedConsentPrompts
+  if (count !== undefined) returnedStrandedCounts.push(count)
+  return reply
+}
+
+/**
+ * The stranded-prompt counts a switch reported, the way its channel reports
+ * them: `save-profile` pushes them, `set-active-profile` returns them and pushes
+ * nothing (#879).
+ */
+function reportedStrandedCounts(channel: SwitchChannel): number[] {
+  if (channel === 'save-profile') return pushedStrandedCounts()
+  expect(pushedStrandedCounts()).toEqual([])
+  return returnedStrandedCounts
 }
 
 function storedActiveProfileId(gameKey: string): unknown {
@@ -186,6 +204,7 @@ beforeEach(() => {
   vi.resetModules()
   sendToRenderer.mockClear()
   killedHosts.length = 0
+  returnedStrandedCounts.length = 0
 })
 
 // A switch that leaves a slot behind while this game's launch is in flight is
@@ -215,7 +234,7 @@ test.each(SWITCH_CHANNELS)(
     expect(storedActiveProfileId('ac')).toBe('quiet')
     expect(acLaunch.signal.aborted).toBe(false)
     expect(killedHosts).toEqual([])
-    expect(pushedStrandedCounts()).toEqual([])
+    expect(reportedStrandedCounts(channel)).toEqual([])
     expect(storeChangeNotices()).toEqual([])
   }
 )
@@ -287,7 +306,7 @@ test.each(SWITCH_CHANNELS)(
     expect(killedHosts).toEqual(['leaving'])
     // Killing the host leaves the consent dialog on screen, so the count has to
     // reach the renderer or the user is never told it is dead (#809).
-    expect(pushedStrandedCounts()).toEqual([1])
+    expect(reportedStrandedCounts(channel)).toEqual([1])
   }
 )
 
@@ -310,7 +329,7 @@ test.each(SWITCH_CHANNELS)(
     await switchProfile(channel, 'ac', profileSet('loud', twoLeaving))
 
     expect(killedHosts).toEqual(['admin', 'crew'])
-    expect(pushedStrandedCounts()).toEqual([2])
+    expect(reportedStrandedCounts(channel)).toEqual([2])
   }
 )
 
@@ -331,7 +350,7 @@ test.each(SWITCH_CHANNELS)(
 
     await switchProfile(channel, 'ac', profileSet('loud', QUIET_TO_LOUD))
 
-    expect(pushedStrandedCounts()).toEqual([])
+    expect(reportedStrandedCounts(channel)).toEqual([])
   }
 )
 
@@ -429,7 +448,7 @@ test.each(SWITCH_CHANNELS)(
     await switchProfile(channel, 'ac', sets('loud'))
 
     expect(killedHosts).toEqual(['leaving', 'leaving, older exe'])
-    expect(pushedStrandedCounts()).toEqual([2])
+    expect(reportedStrandedCounts(channel)).toEqual([2])
   }
 )
 

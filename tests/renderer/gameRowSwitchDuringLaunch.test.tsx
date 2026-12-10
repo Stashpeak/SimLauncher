@@ -119,6 +119,7 @@ import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { useLaunchBlock } from '../../src/renderer/src/hooks/useLaunchBlock'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
+import { CLOSING_PLAN, switchPlan } from './switchPlanFixtures'
 
 const GAME: Game = { key: 'ac', name: 'Assetto Corsa', icon: 'assets/ac.png' }
 const LAUNCH_LABEL = 'Launch Assetto Corsa: Default profile'
@@ -331,7 +332,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     // Empty on both sides, which is what skips switchProfileApps and with it
     // main's refusal.
     await act(async () => {
-      settleDiff?.({ toStopCount: 0, toStartCount: 0 })
+      settleDiff?.(switchPlan())
     })
 
     expect(setActiveProfileMock).not.toHaveBeenCalled()
@@ -348,7 +349,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   // P1 on #864). This case also needs the guard least, since running
   // `switchProfileApps` means main's own guard already ran.
   test('a confirmed running switch still saves, despite holding its own lock (#864)', async () => {
-    getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
+    getProfileSwitchDiffMock.mockResolvedValue(CLOSING_PLAN)
 
     await mountRow(true)
 
@@ -377,7 +378,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   // (Codex P2 on #864). The previous ownership test could not see this: its
   // switch kept the original lock held.
   test('a switch that started nothing stops claiming the lock it released (#864)', async () => {
-    getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 0 })
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
     // Success, but nothing started: this is what releases the lock early.
     switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 0 })
 
@@ -433,7 +434,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
   test('ownership expires with the settle window, not with the switch (#864)', async () => {
     // Only the settle timer is faked: every await below is a promise.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
+    getProfileSwitchDiffMock.mockResolvedValue(CLOSING_PLAN)
 
     let settleRefresh: (() => void) | undefined
     onRunningStateRefreshMock.mockImplementation(

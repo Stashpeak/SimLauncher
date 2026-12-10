@@ -73,10 +73,11 @@ export type SaveProfileResult = { success: true } | ProfileWriteLaunchActive | u
  * as stored after the call, written or not, so the renderer can redraw from it
  * without a second read. It is absent only when the game has no stored set.
  * 'profile-missing': the profile is no longer in the stored set, so nothing was
- * written.
+ * written. `strandedConsentPrompts` is returned to the caller instead of pushed
+ * to the toast layer, so the switch can say it in its own toast (#879).
  */
 export type SetActiveProfileResult =
-  | { success: true; profileSet: unknown }
+  | { success: true; profileSet: unknown; strandedConsentPrompts?: number }
   | (ProfileWriteLaunchActive & { profileSet: unknown })
   | { success: false; reason: 'profile-missing'; profileSet?: unknown }
 
@@ -217,6 +218,45 @@ export interface LaunchResult {
   settleRemainingMs?: number
 }
 
+/**
+ * One app of a profile switch's plan (#879): the identity the switch is
+ * confirmed by, and the name the dialog shows. `elevated`: closing it already
+ * failed because Windows denied it, so it may be running as administrator.
+ */
+export interface ProfileSwitchPlanApp {
+  id: string
+  name: string
+  elevated?: boolean
+}
+
+/**
+ * What a profile switch will do, from the plan the switch itself acts on (#876):
+ * the running apps it closes, the leaving apps still waiting for administrator
+ * permission whose prompt it cancels, and the apps it starts.
+ */
+export interface ProfileSwitchPreview {
+  close: ProfileSwitchPlanApp[]
+  cancelPrompts: ProfileSwitchPlanApp[]
+  start: ProfileSwitchPlanApp[]
+}
+
+/**
+ * Result of 'switch-profile-apps' (#879). The apps are named so the toast can
+ * say what happened.
+ *
+ * `closePhaseRan`: the leaving apps were dealt with, so the renderer saves the
+ * switch even when a start failed. `changed`: refused before anything closed,
+ * because something would now close that the user did not confirm.
+ */
+export interface ProfileSwitchResult extends LaunchResult {
+  closePhaseRan?: boolean
+  changed?: boolean
+  closed?: string[]
+  started?: string[]
+  /** `error`: why, as the sentence a Launch shows; absent when Windows did not say. */
+  failedToStart?: { name: string; error?: string }[]
+}
+
 export interface KillResult {
   success: boolean
   message?: string
@@ -293,12 +333,17 @@ export interface ElectronAPI {
     gameKey: string,
     fromProfileId: string,
     toProfileId: string
-  ) => Promise<{ toStopCount: number; toStartCount: number }>
+  ) => Promise<ProfileSwitchPreview>
+  /**
+   * `confirmedEntryIds`: the ids of the plan's `close` and `cancelPrompts` apps
+   * the user confirmed, or none when the switch asked nothing (#879).
+   */
   switchProfileApps: (
     gameKey: string,
     fromProfileId: string,
-    toProfileId: string
-  ) => Promise<LaunchResult>
+    toProfileId: string,
+    confirmedEntryIds: string[]
+  ) => Promise<ProfileSwitchResult>
   browsePath: (inputId: string) => Promise<BrowsePathResult>
   // The three main-to-renderer push subscriptions. Each registers `cb` for the
   // lifetime of the returned `Unsubscribe` and is consumed by NotifyProvider,

@@ -13,6 +13,11 @@ import { formatKillFailures } from '../../lib/killFailures'
 import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsentPrompts'
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
 import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
+import {
+  describeSwitchConfirmation,
+  describeSwitchOutcome,
+  type ProfileSwitchReply
+} from '../../lib/profileSwitchMessages'
 import { useGameProfile } from '../../hooks/useGameProfile'
 import { usePendingNewProfile } from '../../hooks/usePendingNewProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
@@ -103,10 +108,13 @@ export function GameRow({
   // (CodeRabbit on #1136).
   const [switchInFlight, setSwitchInFlight] = useState(false)
   const switchInFlightRef = useRef(false)
+  // The switch's question, with the apps it named by the ids main confirms the
+  // switch by, so the switch closes only what the user saw (#879).
   const [profileSwitchConfirm, setProfileSwitchConfirm] = useState<{
     nextProfileId: string
     nextProfileName: string
     message: string
+    confirmedEntryIds: string[]
   } | null>(null)
   const {
     profileMenuOpen,
@@ -177,9 +185,12 @@ export function GameRow({
     return asking
   }
 
-  // `confirmed`: the user already answered both questions below, and this is
-  // the switch confirmation re-entering with its answer.
-  const switchToProfile = async (nextProfileId: string, confirmed = false) => {
+  // `confirmedEntryIds`: the user already answered both questions below, and
+  // this is the switch confirmation re-entering with the apps it agreed to.
+  const switchToProfile = async (
+    nextProfileId: string,
+    confirmedEntryIds: string[] | null = null
+  ) => {
     if (nextProfileId === '__new__') {
       setNewProfileFormOpen(true)
       return
@@ -235,14 +246,14 @@ export function GameRow({
     switchInFlightRef.current = true
     setSwitchInFlight(true)
     try {
-      await continueSwitch(nextProfileId, confirmed)
+      await continueSwitch(nextProfileId, confirmedEntryIds)
     } finally {
       switchInFlightRef.current = false
       setSwitchInFlight(false)
     }
   }
 
-  const continueSwitch = async (nextProfileId: string, confirmed: boolean) => {
+  const continueSwitch = async (nextProfileId: string, confirmedEntryIds: string[] | null) => {
     // After the refusal, so a switch that is refused never asks first (#875,
     // decision 9): asked the other way round, "Discard & Switch" could drop the
     // edits for a switch that then did not happen. Discard itself drops
@@ -250,7 +261,7 @@ export function GameRow({
     // the new profile, so Keep Current at the switch confirmation, or any
     // refusal before the commit, leaves them on screen (#879). Save writes
     // them now, before the plan below reads the profile being left.
-    if (!confirmed) {
+    if (confirmedEntryIds === null) {
       const shownName = profileSet.profiles.find((profile) => profile.id === nextProfileId)?.name
       if (!(await confirmUnsavedEdits({ kind: 'switch', profileName: shownName }))) return
     }
@@ -269,11 +280,13 @@ export function GameRow({
     }
 
     try {
-      let switchWarning: string | undefined
+      // Main's reply, when the switch went through it: the toast names what it
+      // closed and started (#879).
+      let switchResult: ProfileSwitchReply | undefined
       // The run id of the lock this switch took, so the check below can tell
-      // OUR OWN lock from anyone else's (Codex P1 on #864). A confirmed running
-      // switch takes the lock itself and holds it through main's settle window,
-      // so a check that rejected any active lock would reject this switch's own,
+      // OUR OWN lock from anyone else's (Codex P1 on #864). A running switch
+      // takes the lock itself and holds it through main's settle window, so a
+      // check that rejected any active lock would reject this switch's own,
       // leave the apps moved and never save the profile. It is also the case
       // that needs the check least: running `switchProfileApps` means main's
       // guard already ran.
@@ -287,15 +300,20 @@ export function GameRow({
       let ownLaunchRunId: number | null = null
 
       if (isRunning) {
-        const diff = await getProfileSwitchDiff(game.key, currentProfile.id, nextProfile.id)
-
-        if (diff.toStopCount > 0 || diff.toStartCount > 0) {
-          const parts: string[] = []
-          if (diff.toStopCount > 0) parts.push(`stop ${diff.toStopCount} app(s)`)
-          if (diff.toStartCount > 0) parts.push(`start ${diff.toStartCount} app(s)`)
-          const message = `Switch to "${nextProfile.name}" while the game is running? This will ${parts.join(' and ')}.`
-
-          if (!confirmed) {
+        // What the switch may close: what the user confirmed, or nothing when
+        // it asked nothing. Null when there is nothing for main to do at all.
+        let actionEntryIds = confirmedEntryIds
+        if (actionEntryIds === null) {
+          // The plan from main, after any Save above, which can change what
+          // the profile being left enables (#879).
+          const plan = await getProfileSwitchDiff(game.key, currentProfile.id, nextProfile.id)
+          const closing = [...plan.close, ...plan.cancelPrompts]
+          // Asked only when the switch closes something, an app still waiting
+          // on its prompt included (#879, decision 1). A switch that only
+          // starts apps happens at once and its toast names them: it is the
+          // switch players meet most, and the same question on it trained
+          // Enter through the one that matters.
+          if (closing.length > 0) {
             // Close the menu BEFORE the dialog opens (Codex P1 on #884). The
             // menu lives in a portal inside #root, so the dialog's focus trap
             // covers and inerts it either way; this is about what the user
@@ -313,68 +331,50 @@ export function GameRow({
             setProfileSwitchConfirm({
               nextProfileId: nextProfile.id,
               nextProfileName: nextProfile.name,
-              message
+              message: describeSwitchConfirmation(plan, game.name, isGameRunning),
+              confirmedEntryIds: closing.map((app) => app.id)
             })
             return
           }
+          actionEntryIds = plan.start.length > 0 ? [] : null
+        }
 
+        if (actionEntryIds !== null) {
+          const entryIds = actionEntryIds
           const switching = launchLock.run(game.key, () =>
-            switchProfileApps(game.key, currentProfile.id, nextProfile.id)
+            switchProfileApps(game.key, currentProfile.id, nextProfile.id, entryIds)
           )
           // Read straight after `run`, which takes the lock synchronously, so
           // this is the id of the lock this switch holds.
           ownLaunchRunId = launchLock.read().runId
           const result = await switching
-          // Main kills the leaving prompts before the switch can cancel or
-          // fail, so a stranded consent prompt has to be reported on every one
-          // of the three exits below. The count exists only in this result, so
-          // whichever branch drops it drops it for good (#809, #873).
-          const strandedNote = formatStrandedConsentPrompts(result.strandedConsentPrompts)
           // Close Apps mid-switch cancels the new profile's launch sequence
           // (#670) — the user asked to stop, so this is neither a success nor
-          // an error; the switch is not saved and can simply be retried.
+          // an error; the switch is not saved and can simply be retried. Main
+          // may have cancelled leaving prompts by then, and the count exists
+          // only in this result (#809, #873).
           if (result.cancelled) {
             notify(
-              [result.message || 'Launch cancelled: closed apps instead.', strandedNote]
+              [
+                result.message || 'Launch cancelled: closed apps instead.',
+                formatStrandedConsentPrompts(result.strandedConsentPrompts)
+              ]
                 .filter(Boolean)
                 .join(' '),
               'warn'
             )
             return
           }
-          if (!result.success) {
-            const failedSkippedDetail =
-              result.skipped && result.skipped.length > 0
-                ? ` ${formatSkippedLaunchEntries(result.skipped, { gameKey: game.key, gameName: game.name })}`
-                : ''
-            notify(
-              [`${result.error || 'Failed to switch profile'}${failedSkippedDetail}`, strandedNote]
-                .filter(Boolean)
-                .join(' '),
-              'error'
-            )
+          // Refused before anything closed: a lock, a deleted profile, or
+          // something to close that the user did not confirm, which is said
+          // once and not asked again (#879, decision 6). After the close phase
+          // a failure no longer stops the switch: it is saved and the failure
+          // is reported in its toast (decision 5).
+          if (!result.success && !result.closePhaseRan) {
+            notify(result.error || 'Failed to switch profile', result.changed ? 'warn' : 'error')
             return
           }
-
-          const switchWarnings: string[] = []
-          if (result.killFailures && result.killFailures.length > 0) {
-            switchWarnings.push(formatKillFailures(result.killFailures))
-          }
-          if (result.skipped && result.skipped.length > 0) {
-            switchWarnings.push(
-              formatSkippedLaunchEntries(result.skipped, { gameKey: game.key, gameName: game.name })
-            )
-          }
-          if (result.warning) {
-            switchWarnings.push(result.warning)
-          }
-          // The success path never displays `result.message`, so without an
-          // entry here the user gets a plain "Switched to X" and an
-          // unexplained dialog (#809).
-          if (strandedNote) {
-            switchWarnings.push(strandedNote)
-          }
-          switchWarning = switchWarnings.length > 0 ? switchWarnings.join(' ') : undefined
+          switchResult = result
         }
 
         await onRunningStateRefresh()
@@ -442,15 +442,19 @@ export function GameRow({
       const destination =
         committed.storedSet?.profiles.find((profile) => profile.id === nextProfile.id) ??
         nextProfile
-      // Folded into this one toast, never a second: both would write the same
+      // One toast for everything, never a second: two would write the same
       // live region in one turn and a screen reader would read only the last.
-      const gameArgsNote = getSwitchGameArgsNote(isGameRunning, currentProfile, destination, game)
-      const switchMessage = switchWarning || `Switched to ${destination.name}`
-      notify(
-        gameArgsNote ? `${switchMessage.replace(/\.?$/, '.')} ${gameArgsNote}` : switchMessage,
-        switchWarning ? 'warn' : 'success',
-        switchWarning || gameArgsNote ? 5000 : undefined
-      )
+      // So the commit's stranded prompts come back to this caller instead of
+      // being pushed (#879, decision 4).
+      const toast = describeSwitchOutcome({
+        destinationName: destination.name,
+        result: switchResult,
+        game,
+        gameArgsNote: getSwitchGameArgsNote(isGameRunning, currentProfile, destination, game),
+        strandedConsentPrompts:
+          (switchResult?.strandedConsentPrompts ?? 0) + (committed.strandedConsentPrompts ?? 0)
+      })
+      notify(toast.message, toast.type, toast.durationMs)
     } catch (err) {
       notify('Failed to switch profile', 'error')
       console.error(err)
@@ -464,9 +468,9 @@ export function GameRow({
   const handleConfirmProfileSwitch = () => {
     if (!profileSwitchConfirm) return
 
-    const nextProfileId = profileSwitchConfirm.nextProfileId
+    const { nextProfileId, confirmedEntryIds } = profileSwitchConfirm
     setProfileSwitchConfirm(null)
-    void switchToProfile(nextProfileId, true)
+    void switchToProfile(nextProfileId, confirmedEntryIds)
   }
 
   const handleNewProfileSubmit = async () => {
@@ -851,12 +855,16 @@ export function GameRow({
         </div>
       </div>
 
+      {/* Destructive, with focus on Keep Current, so Enter closes nothing
+          (#879, decision 3). */}
       <ConfirmDialog
         isOpen={profileSwitchConfirm !== null}
-        title="Switch Running Profile"
+        title={`Switch to "${profileSwitchConfirm?.nextProfileName ?? ''}"?`}
         message={profileSwitchConfirm?.message || ''}
         saveLabel="Switch Profile"
         cancelLabel="Keep Current"
+        saveClassName="danger-action"
+        initialFocus="cancel"
         onSave={handleConfirmProfileSwitch}
         onCancel={() => setProfileSwitchConfirm(null)}
       />

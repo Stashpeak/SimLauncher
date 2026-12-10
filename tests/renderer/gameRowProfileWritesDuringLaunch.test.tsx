@@ -94,7 +94,12 @@ vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: vi.fn(),
   killLaunchedApps: vi.fn(),
   relaunchMissingProfile: vi.fn(),
-  getProfileSwitchDiff: vi.fn(async () => ({ toStopCount: 1, toStartCount: 1 })),
+  // A switch that closes an app, so it asks (#879).
+  getProfileSwitchDiff: vi.fn(async () => ({
+    close: [{ id: 'id:SimHub', name: 'SimHub' }],
+    cancelPrompts: [],
+    start: [{ id: 'id:Crew Chief', name: 'Crew Chief' }]
+  })),
   switchProfileApps: (...args: unknown[]) => h.switchProfileApps(...(args as [])),
   getFileIcon: vi.fn(async () => ''),
   browsePath: vi.fn()
@@ -355,7 +360,7 @@ describe('#1130: a running-row switch keeps what was saved while it ran', () => 
 
     expect(toasts()).toEqual([
       {
-        message: 'Switched to Race. Its game arguments apply the next time Assetto Corsa launches.',
+        message: 'Switched to Race. New game arguments apply the next time Assetto Corsa launches.',
         type: 'success'
       }
     ])

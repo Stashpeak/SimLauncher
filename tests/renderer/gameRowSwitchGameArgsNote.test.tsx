@@ -94,11 +94,12 @@ beforeAll(() => {
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
+import { CLOSING_PLAN } from './switchPlanFixtures'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
 
 const GAME: Game = { key: 'lmu', name: 'Le Mans Ultimate', icon: 'assets/lmu.png' }
-const NOTE = 'Its game arguments apply the next time Le Mans Ultimate launches.'
+const NOTE = 'New game arguments apply the next time Le Mans Ultimate launches.'
 
 let container: HTMLDivElement
 let root: Root | null = null
@@ -158,7 +159,7 @@ beforeEach(() => {
   setActiveProfileMock.mockReset()
   setActiveProfileMock.mockResolvedValue({ success: true })
   getProfileSwitchDiffMock.mockReset()
-  getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
+  getProfileSwitchDiffMock.mockResolvedValue(CLOSING_PLAN)
   switchProfileAppsMock.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
 })
 
@@ -174,7 +175,10 @@ describe('the switch toast names when the new game arguments apply (#861)', () =
 
     expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
     expect(notifyMock).toHaveBeenCalledTimes(1)
-    expect(notifyMock).toHaveBeenCalledWith(`Switched to VR. ${NOTE}`, 'success', 5000)
+    const [message, type, durationMs] = notifyMock.mock.calls[0]
+    expect([message, type]).toEqual([`Switched to VR. ${NOTE}`, 'success'])
+    // Longer than a plain success toast, because there is more to read (#879).
+    expect(durationMs).toBeGreaterThanOrEqual(5000)
   })
 
   test('no note when only a companion is running, not the game', async () => {
@@ -182,7 +186,7 @@ describe('the switch toast names when the new game arguments apply (#861)', () =
     await switchToProfile('VR')
 
     expect(notifyMock).toHaveBeenCalledTimes(1)
-    expect(notifyMock).toHaveBeenCalledWith('Switched to VR', 'success', undefined)
+    expect(notifyMock).toHaveBeenCalledWith('Switched to VR', 'success', 3000)
   })
 
   test('a warned switch keeps its warning and gains the note', async () => {
@@ -197,10 +201,12 @@ describe('the switch toast names when the new game arguments apply (#861)', () =
     await switchToProfile('VR')
 
     expect(notifyMock).toHaveBeenCalledTimes(1)
+    // Since #879 the toast says where it switched to first, and the warning
+    // follows it instead of replacing it.
     expect(notifyMock).toHaveBeenCalledWith(
-      `SimHub took longer than usual to start. ${NOTE}`,
+      `Switched to VR. SimHub took longer than usual to start. ${NOTE}`,
       'warn',
-      5000
+      expect.any(Number)
     )
   })
 })

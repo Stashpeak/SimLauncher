@@ -27,6 +27,7 @@ import {
   getGameDisplayName
 } from './launchSummary'
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
+import { describeLaunchOutcomes } from './launchOutcomes'
 import {
   adoptedCompanionOwners,
   confirmClaimedStart,
@@ -663,6 +664,8 @@ export async function launchProfileApps(
       const fate = elevatedFate(result)
       return fate === 'survived' || fate === 'unknown'
     })
+    // By entry, for the profile switch, whose toast names the apps (#879).
+    const outcomes = describeLaunchOutcomes(appsToLaunch, launchResults, elevatedFate)
 
     if (failedResults.length > 0) {
       const firstFailure = failedResults[0]
@@ -678,7 +681,8 @@ export async function launchProfileApps(
         skippedCount,
         elevatedCount: standingElevated.length,
         failedCount: failedResults.length,
-        skipped
+        skipped,
+        outcomes
       }
     }
 
@@ -724,7 +728,8 @@ export async function launchProfileApps(
       launchedCount,
       skippedCount,
       elevatedCount: standingElevated.length,
-      skipped
+      skipped,
+      outcomes
     }
   } finally {
     if (launchedAny) {

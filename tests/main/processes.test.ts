@@ -2137,6 +2137,65 @@ test('an unanswered consent prompt is not counted as started in the summary (#89
   }
 })
 
+// #879: the profile switch names each app in its toast, so a launch reports
+// what became of each entry, by slot, with the sentence a failure carries.
+test('launchProfileApps reports what became of each entry, by slot (#879)', async () => {
+  markExistingPath('C:/Tools/Broken.exe')
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { customapp1: 'C:/Tools/Broken.exe', simhub: 'C:/Tools/SimHub.exe' }
+  })
+  vi.mocked(await import('child_process')).spawn.mockImplementationOnce(() => {
+    throw new Error('spawn exploded')
+  })
+
+  const result = await launchProfileApps(sender, 'ac', [
+    { key: 'customapp1', path: 'C:/Tools/Broken.exe' },
+    { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
+  ])
+
+  expect(result.success).toBe(false)
+  expect(result.outcomes).toEqual([
+    {
+      key: 'customapp1',
+      path: 'C:/Tools/Broken.exe',
+      status: 'failed',
+      error: 'Windows could not start it. The log has details: Settings, About, Open logs folder.'
+    },
+    { key: 'simhub', path: 'C:/Tools/SimHub.exe', status: 'started' }
+  ])
+})
+
+// An app behind an unanswered prompt has not started, and nothing may say it
+// did (#779), so its outcome says it is waiting.
+test('an entry still behind its consent prompt is reported as waiting, not started (#879)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Tools/SimHub.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+    const { launchProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { admin: 'C:/Tools/Admin Tool.exe', simhub: 'C:/Tools/SimHub.exe' }
+    })
+    const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
+
+    const resultPromise = launchProfileApps(sender, 'ac', [
+      { key: 'admin', path: 'C:/Tools/Admin Tool.exe' },
+      { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
+    ])
+    await vi.advanceTimersByTimeAsync(ELEVATED_HANDOFF_MAX_WAIT_MS)
+    const result = await resultPromise
+
+    expect(result.outcomes).toEqual([
+      { key: 'admin', path: 'C:/Tools/Admin Tool.exe', status: 'awaiting' },
+      { key: 'simhub', path: 'C:/Tools/SimHub.exe', status: 'started' }
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('launchProfileApps parses custom app arguments with quoted paths and escaped quotes', async () => {
   markExistingPath('C:/Tools/Custom Tool.exe')
   const { launchProfileApps } = await loadProcessModulesWithStore({

@@ -104,6 +104,7 @@ beforeAll(() => {
 
 import { GameRow } from '../../src/renderer/src/components/game-list/GameRow'
 import { IDLE_LAUNCH_STATE, PASS_THROUGH_LAUNCH_LOCK } from './launchLockFixtures'
+import { CLOSING_PLAN, switchPlan } from './switchPlanFixtures'
 import { AppDirtyProvider } from '../../src/renderer/src/contexts/AppDirtyContext'
 import type { Game } from '../../src/renderer/src/lib/config'
 
@@ -197,12 +198,9 @@ beforeEach(() => {
   switchProfileAppsMock.mockReset()
   getProfileSwitchDiffMock.mockReset()
   setActiveProfileMock.mockReset()
-  // `Promise<void>`, matching the hook. The stranded-prompt count is pushed from
-  // main now, not returned from here (#782).
   setActiveProfileMock.mockResolvedValue({ success: true })
-  // Non-zero counts are what make the switch prompt for confirmation rather
-  // than silently doing nothing.
-  getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 1 })
+  // A switch that closes an app is what asks for confirmation (#879).
+  getProfileSwitchDiffMock.mockResolvedValue(CLOSING_PLAN)
 })
 
 afterEach(() => {
@@ -305,15 +303,16 @@ describe('GameRow stranded consent prompt toast (#809)', () => {
 })
 
 /**
- * The switch flow kills the outgoing profile's apps *before* it can cancel or
- * fail, so all three of its exits can be carrying a stranded prompt. The first
- * version of this fix only handled the success exit, which is the same defect
- * as #809 itself one layer up: main drains the count to build the result, so
- * whichever branch drops it drops it permanently, and the user's next Close
- * Apps is silent too.
+ * Once the switch's close phase has run, a stranded prompt can ride on either of
+ * its two exits: cancelled by Close Apps, or committed, whether every start
+ * worked or not (#879, decision 5). The first version of this fix only handled
+ * the success exit, which is the same defect as #809 itself one layer up: main
+ * drains the count to build the result, so whichever branch drops it drops it
+ * permanently, and the user's next Close Apps is silent too. A switch refused
+ * before the close phase cancelled nothing, so it has nothing to say.
  */
 describe('profile switch stranded consent prompt toast (#809)', () => {
-  const DIALOG_PROMPT = 'Switch to "Race" while the game is running?'
+  const DIALOG_TITLE = 'Switch to "Race"?'
 
   test('a switch cancelled by Close Apps still explains the stranded prompt', async () => {
     switchProfileAppsMock.mockResolvedValue({
@@ -335,9 +334,10 @@ describe('profile switch stranded consent prompt toast (#809)', () => {
     expect(allToastText()).not.toContain('undefined')
   })
 
-  test('a FAILED switch still explains the stranded prompt', async () => {
+  test('a switch whose start failed still explains the stranded prompt', async () => {
     switchProfileAppsMock.mockResolvedValue({
       success: false,
+      closePhaseRan: true,
       error: 'Failed to start Race apps',
       launchedCount: 0,
       skippedCount: 0,
@@ -352,13 +352,11 @@ describe('profile switch stranded consent prompt toast (#809)', () => {
     expect(allToastText()).toContain('Failed to start Race apps')
   })
 
-  // Pins the pre-existing contract rather than proposing a new one: a warned
-  // switch reports the warning INSTEAD of "Switched to X", and has since the
-  // row was decomposed (f3d4088). That applies equally to kill failures,
-  // skipped apps and `result.warning`, so the stranded note behaves like its
-  // three siblings. Whether a warned switch should still confirm the change is
-  // a real question, but it is one for all four and is tracked in #817.
-  test('a successful switch reports the prompt in place of the plain confirmation', async () => {
+  // A warned switch used to report the warning INSTEAD of "Switched to X"
+  // (#817). The toast now says where it switched to, then what went wrong,
+  // like its three siblings: kill failures, skipped apps and `result.warning`
+  // (#879, decision 4).
+  test('a successful switch reports the prompt after the confirmation', async () => {
     switchProfileAppsMock.mockResolvedValue({
       success: true,
       launchedCount: 1,
@@ -370,19 +368,36 @@ describe('profile switch stranded consent prompt toast (#809)', () => {
     await renderRunningRow()
     await switchToProfile('Race')
 
-    expect(allToastText()).toContain(PLURAL)
-    expect(allToastText()).not.toContain('Switched to Race')
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+    expect(allToastText()).toBe(`Switched to Race. ${PLURAL}`)
     // Warned switches are shown as a warning, not as a success.
-    expect(notifyMock.mock.calls.some((call) => call[1] === 'warn')).toBe(true)
+    expect(notifyMock.mock.calls[0][1]).toBe('warn')
   })
 
-  // A switch that skips `switchProfileApps` entirely (empty diff) can still
-  // strand a prompt, because the commit is what cancels the outgoing profile's
-  // pending handoff. That case is NOT tested here any more: the count no longer
-  // comes back through the commit for this row to fold in, it is pushed
-  // from main to the toast layer so the editor's delete and discard paths get it
-  // too (Codex P2 on #782). See notifyStrandedConsentPrompts.test.tsx. What this
-  // file still owns is everything the KILL reports, below.
+  // A switch that skips `switchProfileApps` (nothing to close or start) can
+  // still strand a prompt, because the commit is what cancels the outgoing
+  // profile's pending handoff. Main used to push that count to the toast layer,
+  // where it was a second toast beside "Switched to Race" and overwrote it in
+  // the live region. `set-active-profile` returns it now, to this row only, and
+  // the switch says it in its one toast (#879). The editor's delete and discard
+  // still get theirs pushed: see notifyStrandedConsentPrompts.test.tsx.
+  test('a prompt the commit stranded is said in the switch toast, once (#879)', async () => {
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan())
+    setActiveProfileMock.mockResolvedValue({ success: true, strandedConsentPrompts: 1 })
+
+    profileMenuOpen = true
+    await renderRunningRow()
+    const option = Array.from(document.body.querySelectorAll('button[role="menuitemradio"]')).find(
+      (button) => button.textContent?.includes('Race')
+    ) as HTMLButtonElement
+    await act(async () => {
+      option.click()
+    })
+
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+    expect(notifyMock.mock.calls[0].slice(0, 2)).toEqual([`Switched to Race. ${SINGULAR}`, 'warn'])
+  })
 
   test('an ordinary switch says nothing about a prompt', async () => {
     switchProfileAppsMock.mockResolvedValue({
@@ -415,7 +430,7 @@ describe('profile switch stranded consent prompt toast (#809)', () => {
       option.click()
     })
 
-    expect(document.body.textContent).toContain(DIALOG_PROMPT)
+    expect(document.body.textContent).toContain(DIALOG_TITLE)
     expect(switchProfileAppsMock).not.toHaveBeenCalled()
   })
 })

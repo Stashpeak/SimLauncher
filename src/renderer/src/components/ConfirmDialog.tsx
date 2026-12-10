@@ -20,6 +20,12 @@ interface ConfirmDialogProps {
   cancelLabel?: string
   saveClassName?: string
   discardClassName?: string
+  /**
+   * Which button has focus when the dialog opens. 'cancel' for a confirmation
+   * whose Save does something that cannot be taken back, so Enter keeps things
+   * as they are (#879).
+   */
+  initialFocus?: 'save' | 'cancel'
 }
 
 export function ConfirmDialog({
@@ -33,10 +39,12 @@ export function ConfirmDialog({
   discardLabel = 'Discard',
   cancelLabel = 'Cancel',
   saveClassName = 'accent-action',
-  discardClassName = 'danger-action'
+  discardClassName = 'danger-action',
+  initialFocus = 'save'
 }: ConfirmDialogProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement>(null)
-  useFocusTrap(isOpen, dialogRef)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  useFocusTrap(isOpen, dialogRef, initialFocus === 'cancel' ? cancelRef : undefined)
 
   useEffect(() => {
     if (!isOpen) return
@@ -115,6 +123,7 @@ export function ConfirmDialog({
               </button>
             )}
             <button
+              ref={cancelRef}
               type="button"
               onClick={onCancel}
               className="neutral-action action-hover-scale flex-1 cursor-pointer rounded-xl py-3 text-sm font-semibold"
