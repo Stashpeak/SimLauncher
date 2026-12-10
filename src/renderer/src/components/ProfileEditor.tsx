@@ -118,6 +118,10 @@ export function ProfileEditor(
       return
     }
     registerDiscardHandler('profile-editor', async (intent) => {
+      // Not while the row switches away (#924): its commit is about to drop
+      // the edits anyway, and it keeps a "+" profile that a discard here
+      // would remove, racing the commit for which profile ends up active.
+      if (isSwitching) return
       // The sticky bar's Discard means "drop the edits", not "leave": closing
       // there made the user reopen the editor to carry on (#951). A discard
       // on the way out (tab switch, close dialog) still closes.
@@ -135,7 +139,7 @@ export function ProfileEditor(
     return () => {
       registerDiscardHandler('profile-editor', null)
     }
-  }, [isDirty, onClose, onDiscarded, onReverted, registerDiscardHandler])
+  }, [isDirty, isSwitching, onClose, onDiscarded, onReverted, registerDiscardHandler])
 
   useEffect(() => {
     // Always route external close requests (GameRow toggle X, etc.) through

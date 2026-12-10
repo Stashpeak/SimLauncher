@@ -157,10 +157,13 @@ const SETTLING_LOCK: LaunchLockHandle = {
 let container: HTMLDivElement
 let root: Root | null = null
 let dirtyScope: string | null = null
+let requestDiscardAll: ((intent?: 'revert' | 'leave') => Promise<void>) | null = null
 const closeEditorMock = vi.fn()
 
 function DirtyProbe() {
-  dirtyScope = useAppDirty().activeProfileEditorScope
+  const dirty = useAppDirty()
+  dirtyScope = dirty.activeProfileEditorScope
+  requestDiscardAll = dirty.requestDiscardAll
   return null
 }
 
@@ -451,6 +454,37 @@ describe('while the switch runs, the editor is read-only and does not close (#92
     expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
     expect(container.querySelector('#profile-editor-ac .pb-4')?.hasAttribute('inert')).toBe(false)
     expect(dirtyScope).toBeNull()
+  })
+})
+
+describe('a "+" profile switched away from is kept, even if the app discards mid-switch (#924, #980)', () => {
+  // Settings or window close during the switch answers Discard through the
+  // app's discard pipeline, not through the editor's close.
+  test('a discard while the switch runs removes nothing, and the switch keeps the profile', async () => {
+    let finish: (reply: { success: boolean }) => void = () => {}
+    switchProfileAppsMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    await mountRow({ isRunning: true })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="New profile"]')!.click()
+    })
+    await settle()
+    expect(currentSet.profiles.map((profile) => profile.name)).toContain('New Profile')
+
+    await clickProfile('Endurance')
+    await answer('Switch Profile')
+    expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await requestDiscardAll?.('leave')
+    })
+    await act(async () => finish({ success: true }))
+    await settle()
+
+    expect(currentSet.activeProfileId).toBe('p2')
+    expect(currentSet.profiles.map((profile) => profile.name)).toEqual([
+      'Race Day',
+      'Endurance',
+      'New Profile'
+    ])
   })
 })
 
