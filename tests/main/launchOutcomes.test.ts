@@ -50,3 +50,31 @@ test('entries the sequence never reached have no outcome (#879)', () => {
 
   expect(outcomes).toEqual([{ ...entry(1), status: 'started' }])
 })
+
+// CodeRabbit on #1137: a prompt refused after the grace window is a failure the
+// sequence learns late, and the late outcome carries the sentence a Launch
+// shows. The switch's toast uses it, as it does for a failure the loop saw.
+test('a late elevated failure keeps its sentence (#879)', () => {
+  const outcomes = describeLaunchOutcomes(
+    [entry(1)],
+    [elevated(1, 7)],
+    () => 'failed',
+    (handoffId) =>
+      handoffId === 7
+        ? {
+            appPath: entry(1).path,
+            outcome: 'failed',
+            error: 'it needs administrator permission, and Windows did not start it.',
+            reason: 'elevation_failed'
+          }
+        : undefined
+  )
+
+  expect(outcomes).toEqual([
+    {
+      ...entry(1),
+      status: 'failed',
+      error: 'it needs administrator permission, and Windows did not start it.'
+    }
+  ])
+})

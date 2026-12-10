@@ -203,10 +203,12 @@ describe('the switch toast names when the new game arguments apply (#861)', () =
     expect(notifyMock).toHaveBeenCalledTimes(1)
     // Since #879 the toast says where it switched to first, and the warning
     // follows it instead of replacing it.
-    expect(notifyMock).toHaveBeenCalledWith(
+    const [message, type, durationMs] = notifyMock.mock.calls[0]
+    expect([message, type]).toEqual([
       `Switched to VR. SimHub took longer than usual to start. ${NOTE}`,
-      'warn',
-      expect.any(Number)
-    )
+      'warn'
+    ])
+    // At least a warning's usual time, longer for this much text (#879).
+    expect(durationMs).toBeGreaterThanOrEqual(5000)
   })
 })

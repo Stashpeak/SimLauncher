@@ -1,4 +1,9 @@
-import type { AppLaunchResult, LaunchEntryOutcome, ProfileLaunchEntry } from './types'
+import type {
+  AppLaunchResult,
+  LateElevatedOutcome,
+  LaunchEntryOutcome,
+  ProfileLaunchEntry
+} from './types'
 
 type ElevatedResult = Extract<AppLaunchResult, { status: 'elevated' }>
 
@@ -22,7 +27,10 @@ export type ElevatedFate = 'survived' | 'unknown' | 'failed' | 'cancelled'
 export function describeLaunchOutcomes(
   entries: readonly ProfileLaunchEntry[],
   results: readonly AppLaunchResult[],
-  fateOf: (result: ElevatedResult) => ElevatedFate
+  fateOf: (result: ElevatedResult) => ElevatedFate,
+  // A prompt refused after the grace window: its outcome came in late and
+  // carries the sentence a Launch shows (CodeRabbit on #1137).
+  lateOutcomeOf: (handoffId: number) => LateElevatedOutcome | undefined = () => undefined
 ): LaunchEntryOutcome[] {
   return results.flatMap((result, index): LaunchEntryOutcome[] => {
     const { key, path } = entries[index]
@@ -31,7 +39,17 @@ export function describeLaunchOutcomes(
     if (result.status === 'failed') return [{ key, path, status: 'failed', error: result.error }]
     const fate = fateOf(result)
     if (fate === 'cancelled') return []
-    const status = fate === 'survived' ? 'started' : fate === 'unknown' ? 'awaiting' : 'failed'
-    return [{ key, path, status }]
+    if (fate === 'failed') {
+      const late = lateOutcomeOf(result.handoffId)
+      return [
+        {
+          key,
+          path,
+          status: 'failed',
+          ...(late?.outcome === 'failed' ? { error: late.error } : {})
+        }
+      ]
+    }
+    return [{ key, path, status: fate === 'survived' ? 'started' : 'awaiting' }]
   })
 }

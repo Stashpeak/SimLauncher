@@ -4113,6 +4113,32 @@ test('a companion the launch already saw running is claimed as observed (#853)',
   expect(adoptedCompanionOwners.size).toBe(0)
 })
 
+// CodeRabbit on #1137: an app this session started through a consent prompt is
+// the switch's sign that it may run as administrator (#879). A later Launch that
+// finds it already running re-claims it, and must keep that evidence, since no
+// new handoff will restore it.
+test('a re-claim of an app still running keeps the evidence it started elevated (#879)', async () => {
+  const { launchProfileApps, adoptedCompanionOwners } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+    },
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  markExistingPath('C:/Tools/SimHub.exe')
+  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '1234')
+  processNames.add('simhub.exe')
+  adoptedCompanionOwners.set('c:\\tools\\simhub.exe', {
+    path: 'C:/Tools/SimHub.exe',
+    gameKey: 'ac',
+    seenRunning: true,
+    startConfirmed: true
+  })
+
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+
+  expect(adoptedCompanionOwners.get('c:\\tools\\simhub.exe')?.startConfirmed).toBe(true)
+})
+
 // Codex on #853, the other half of the same record: the claim is asked about by
 // PATH, and the tick keys its answers by the path as configured. A path re-saved
 // in a different case or slash style would go unanswered, and an unanswered path
