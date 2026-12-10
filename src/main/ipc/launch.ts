@@ -3,6 +3,7 @@ import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
   buildActiveProfileLaunchEntries,
   getNamedProfileLeavingKeys,
+  getProfileLaunchEntryId,
   hasStoredNamedProfile
 } from '../profiles'
 import { planProfileSwitch, selectEntriesToStart } from '../profileSwitchPlan'
@@ -25,6 +26,7 @@ import {
   unsubscribeRunningApps
 } from '../processes'
 import { KNOWN_GAME_KEYS } from '../store'
+import { isValidExePath } from '../utils'
 
 /**
  * Returns an error payload when `gameKey` is not a recognised game identifier,
@@ -264,9 +266,10 @@ export function registerLaunchHandlers(): void {
         // so (#873). `save-profile` stays the backstop for the switches the
         // renderer never sends here, and finds these already gone.
         //
-        // Slot membership, the rule `save-profile` uses, not the launch entries
-        // above: a slot whose path was cleared builds no entry, and its prompt
-        // would then outlive the incoming launch after all (CodeRabbit on #1128).
+        // Slot membership, the rule `save-profile` uses, not launch entries: a
+        // slot whose path was cleared builds no entry, and its prompt would then
+        // outlive the incoming launch after all (CodeRabbit on #1128). The plan
+        // counts these prompts by the same rule (#876).
         const departedPromptCount = cancelDepartingHandoffs(
           gameKey,
           getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId),
@@ -347,11 +350,20 @@ export function registerLaunchHandlers(): void {
           }
         }
 
+        // Entries whose exe is missing are not starts, but they go to the launch
+        // with the real ones, in profile order, so it names them as missing the
+        // way a Launch does (#639). Alone they would fail the switch, and they
+        // never get here alone: the early return above comes first.
+        const startIds = new Set(entriesToStart.map(getProfileLaunchEntryId))
+        const launchEntries = plan.incoming.filter(
+          (entry) => startIds.has(getProfileLaunchEntryId(entry)) || !isValidExePath(entry.path)
+        )
+
         // Sharing launchController here is what makes a Close Apps click
         // landing during the pre-switch scan or the kill phase above actually
         // stop profile B from launching — launchProfileApps checks the same
         // signal before it spawns anything.
-        const launchResult = await launchProfileApps(event.sender, gameKey, entriesToStart, {
+        const launchResult = await launchProfileApps(event.sender, gameKey, launchEntries, {
           controller: launchController,
           // The store still says the OUTGOING profile is active at this point:
           // the renderer saves the new activeProfileId only after this call

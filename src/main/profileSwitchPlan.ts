@@ -1,12 +1,17 @@
-import { buildNamedProfileLaunchEntries, getProfileLaunchEntryId } from './profiles'
 import {
+  buildNamedProfileLaunchEntries,
+  getNamedProfileLeavingKeys,
+  getProfileLaunchEntryId
+} from './profiles'
+import {
+  getPendingHandoffsForSlots,
   isLaunchAwaitingElevation,
   readRunningProcessNames,
   resolveRunningConfiguredPaths
 } from './processes'
 import type { ProfileLaunchEntry } from './processes'
 import { getStoredStringRecord } from './store'
-import { getExeName, pathsEqual } from './utils'
+import { isValidExePath, normalizePathForComparison, pathsEqual } from './utils'
 
 /**
  * What a profile switch will do, answered once for both the dialog that asks
@@ -29,11 +34,16 @@ export interface ProfileSwitchPlan {
   /** Leaving entries that are running now. The switch closes them. */
   close: ProfileLaunchEntry[]
   /**
-   * Leaving entries still behind their own consent prompt. Present, so the
-   * switch cancels the prompt, which strands it on screen (#809).
+   * Leaving slots still behind a consent prompt. Present, so the switch cancels
+   * the prompt, which strands it on screen (#809). By slot, the rule the
+   * cancel itself uses.
    */
-  cancelPrompts: ProfileLaunchEntry[]
-  /** Incoming entries that are not running, or whose exe the switch closes. */
+  cancelPrompts: Pick<ProfileLaunchEntry, 'key' | 'path'>[]
+  /**
+   * Incoming entries the switch starts: not running, or replaced because the
+   * switch closes their exe, and able to start at all. Neither one behind its
+   * own prompt nor one whose exe is missing is a start.
+   */
   start: ProfileLaunchEntry[]
 }
 
@@ -57,10 +67,14 @@ export function getSwitchEntries(gameKey: string, profileId: string): ProfileLau
  * measure. Same rule both times, so the two can only differ by what changed in
  * between.
  *
- * An entry whose exe the switch closes starts even when that exe is running:
- * same exe in another slot (#357) means other arguments, so the running process
- * is replaced. Matched by `{key, path}`, never by path alone, for the same
- * reason.
+ * - An entry at a path the switch closes starts even when that path still
+ *   reads as running: same exe in another slot (#357) means other arguments,
+ *   so the process is replaced. By path, the way the kill is scoped: a
+ *   same-named exe elsewhere is not closed, so it is not replaced either.
+ * - An entry whose exe is missing is not a start. `launchProfileApps` skips it
+ *   as missing, and when it is the only one the launch fails, so counting it
+ *   promised a start the switch could never make and kept the switch from
+ *   committing (break-it review of #876).
  */
 export function selectEntriesToStart(
   gameKey: string,
@@ -68,11 +82,12 @@ export function selectEntriesToStart(
   runningPaths: Set<string>,
   closing: ProfileLaunchEntry[]
 ): ProfileLaunchEntry[] {
-  const closedExeNames = new Set(closing.map((entry) => getExeName(entry.path)))
+  const closedPaths = new Set(closing.map((entry) => normalizePathForComparison(entry.path)))
   return incoming.filter(
     (entry) =>
+      isValidExePath(entry.path) &&
       !isLaunchAwaitingElevation(gameKey, entry.key, entry.path) &&
-      (closedExeNames.has(getExeName(entry.path)) || !runningPaths.has(entry.path))
+      (closedPaths.has(normalizePathForComparison(entry.path)) || !runningPaths.has(entry.path))
   )
 }
 
@@ -98,10 +113,13 @@ export async function planProfileSwitch(
   )
 
   const close = leaving.filter((entry) => runningPaths.has(entry.path))
-  const cancelPrompts = leaving.filter(
-    (entry) =>
-      !runningPaths.has(entry.path) && isLaunchAwaitingElevation(gameKey, entry.key, entry.path)
+  const closingKeys = new Set(close.map((entry) => entry.key))
+  const cancelPrompts = getPendingHandoffsForSlots(
+    gameKey,
+    getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId)
   )
+    .filter((handoff) => !closingKeys.has(handoff.appKey))
+    .map((handoff) => ({ key: handoff.appKey, path: handoff.appPath }))
 
   return {
     incoming,

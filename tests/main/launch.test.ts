@@ -124,6 +124,7 @@ vi.mock('../../src/main/processes', async () => {
     unregisterActiveLaunch: state.unregisterActiveLaunch,
     cancelDepartingHandoffs: state.cancelDepartingHandoffs,
     isLaunchAwaitingElevation: state.isLaunchAwaitingElevation,
+    getPendingHandoffsForSlots: state.getPendingHandoffsForSlots,
     // These tests never simulate a concurrent in-flight launch, so the
     // handlers' eviction guard (#716 review finding) always passes. The
     // registry half of the gate reads the real (empty-at-handler-entry)
@@ -141,6 +142,10 @@ vi.mock('../../src/main/utils', () => {
     typeof p === 'string' ? p.trim().toLowerCase().replace(/\\/g, '/') : ''
   return {
     getExeName: (p: string) => p.split(/[\\/]/).pop()?.toLowerCase() ?? '',
+    // Shape only: these tests are about slot identity, and every fixture path
+    // stands for an exe that exists. The plan's missing-exe rule (#876) is
+    // pinned in ipcLaunch.test.ts.
+    isValidExePath: (p: unknown) => typeof p === 'string' && /\.exe$/i.test(p.trim()),
     normalizePathForComparison,
     pathsEqual: (a: unknown, b: unknown) => {
       const normA = normalizePathForComparison(a)

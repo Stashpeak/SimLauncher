@@ -40,6 +40,11 @@ function exeNameOf(appPath: string) {
 // test that predates #674 keeps exactly its old meaning.
 const collidingPaths = new Set<string>()
 
+// Exe names whose file is missing on disk. Every other `.exe` fixture path
+// exists, so the switch plan's missing-exe rule (#876) decides nothing unless a
+// test says so.
+const missingExeNames = new Set<string>()
+
 // Flushes the microtask queue via a macrotask boundary (setImmediate always
 // runs after every microtask already queued). Used to let an IPC handler
 // advance past a real `await` (e.g. readRunningProcessNames' default resolved
@@ -52,6 +57,15 @@ function flushMicrotasks(): Promise<void> {
 async function loadLaunchHandlers() {
   const { clearIpcHandlers } = await import('electron')
   ;(clearIpcHandlers as () => void)()
+
+  vi.doMock('fs', async () => {
+    const actual = await vi.importActual<typeof import('fs')>('fs')
+    const existsSync = (filePath: unknown) =>
+      typeof filePath === 'string' &&
+      /\.exe$/i.test(filePath) &&
+      !missingExeNames.has(exeNameOf(filePath))
+    return { ...actual, default: { ...actual, existsSync }, existsSync }
+  })
 
   const stateModule = await import('../../src/main/processes/state')
   registerActiveLaunch.mockImplementation(stateModule.registerActiveLaunch)
@@ -93,7 +107,8 @@ async function loadLaunchHandlers() {
     cancelDepartingHandoffs: stateModule.cancelDepartingHandoffs,
     // Real, so a registered handoff is what makes an entry count as present
     // to the switch plan (#876).
-    isLaunchAwaitingElevation: stateModule.isLaunchAwaitingElevation
+    isLaunchAwaitingElevation: stateModule.isLaunchAwaitingElevation,
+    getPendingHandoffsForSlots: stateModule.getPendingHandoffsForSlots
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -139,6 +154,7 @@ beforeEach(() => {
   vi.resetModules()
   vi.clearAllMocks()
   collidingPaths.clear()
+  missingExeNames.clear()
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
@@ -978,10 +994,80 @@ test('a leaving app behind its own consent prompt counts as a stop (#876)', asyn
   const handlers = await loadLaunchHandlers()
   const state = await import('../../src/main/processes/state')
   switchBetween([util(1)], [])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
   state.registerPendingElevatedHandoff(9103, {
     gameKey: 'iracing',
     appKey: 'customapp1',
     appPath: util(1).path,
+    cancel: () => true
+  })
+
+  await expect(
+    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
+})
+
+// Found by the break-it review of #876. Counting a shared slot whose exe is
+// missing as a start promised something the switch could never do, and when it
+// was the only start the launch failed and the switch never committed.
+test('a shared app whose exe is missing is not a start, and the switch still commits (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([util(1), util(2)], [util(1), util(2), util(3)])
+  missingExeNames.add('util2.exe')
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe', 'util3.exe']),
+    succeeded: true
+  })
+
+  const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  const result = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+
+  expect(diff).toEqual({ toStopCount: 0, toStartCount: 0 })
+  expect(launchProfileApps).not.toHaveBeenCalled()
+  expect(result).toMatchObject({ success: true })
+})
+
+test('a missing exe still reaches the launch with a real start, so it is named as missing (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([], [util(2), util(3)])
+  missingExeNames.add('util2.exe')
+
+  const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+
+  expect(diff).toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(startedEntries()).toEqual([util(2), util(3)])
+})
+
+// The kill is path-scoped, so a same-named exe at another path keeps running and
+// is not replaced. Matching closed entries by image name counted it as a start.
+test('a same-named exe at another path is not counted as replaced (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const toolA = { key: 'customapp1', path: 'C:/A/tool.exe' }
+  const toolB = { key: 'customapp2', path: 'D:/B/tool.exe' }
+  switchBetween([toolA], [toolB])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'tool.exe']),
+    succeeded: true
+  })
+
+  await expect(
+    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
+})
+
+// The switch cancels leaving prompts by slot. A slot whose path was edited in
+// Settings while its prompt waits no longer matches the prompt's path, and the
+// plan has to count what the switch cancels.
+test('a leaving prompt counts by slot, even after its path was edited (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  getNamedProfileLeavingKeys.mockReturnValue(['customapp1'])
+  state.registerPendingElevatedHandoff(9104, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: 'C:/Old/Util1.exe',
     cancel: () => true
   })
 

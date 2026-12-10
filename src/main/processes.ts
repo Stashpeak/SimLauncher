@@ -11,6 +11,7 @@ export {
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
   dismissAppIcon,
+  getPendingHandoffsForSlots,
   hasOtherActiveLaunchControllers,
   isLaunchActiveForGame,
   isLaunchAwaitingElevation,
