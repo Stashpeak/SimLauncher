@@ -97,8 +97,12 @@ export function GameRow({
   cacheInitialized: boolean
 }): ReactNode {
   const { notify, announce } = useNotify()
-  // A switch of this row is past its launch refusal and not finished yet.
+  // A switch of this row is past its launch refusal and not finished yet. The
+  // ref is the synchronous copy: a second switch picked from the menu while
+  // one runs is turned away by it, so it cannot end the first one's lock
+  // (CodeRabbit on #1136).
   const [switchInFlight, setSwitchInFlight] = useState(false)
+  const switchInFlightRef = useRef(false)
   const [profileSwitchConfirm, setProfileSwitchConfirm] = useState<{
     nextProfileId: string
     nextProfileName: string
@@ -132,7 +136,8 @@ export function GameRow({
     usePendingNewProfile({
       isActive,
       getProfileRuntimeConfig,
-      saveProfileSet
+      saveProfileSet,
+      isSwitchInFlight: () => switchInFlightRef.current
     })
 
   // The rendered half of the lock. Continuations that suspended on an IPC call
@@ -223,10 +228,16 @@ export function GameRow({
     // close: a running switch takes seconds, and the commit remounts the
     // editor, so an edit typed in that time, or a close dialog opened, would
     // go with it unasked (#924). A row's own gear and Escape do nothing then.
+    if (switchInFlightRef.current) {
+      closeProfileMenu(true)
+      return
+    }
+    switchInFlightRef.current = true
     setSwitchInFlight(true)
     try {
       await continueSwitch(nextProfileId, confirmed)
     } finally {
+      switchInFlightRef.current = false
       setSwitchInFlight(false)
     }
   }
@@ -461,7 +472,7 @@ export function GameRow({
   const handleNewProfileSubmit = async () => {
     const trimmedName = newProfileName.trim()
 
-    if (trimmedName.length === 0) {
+    if (trimmedName.length === 0 || switchInFlightRef.current) {
       return
     }
 

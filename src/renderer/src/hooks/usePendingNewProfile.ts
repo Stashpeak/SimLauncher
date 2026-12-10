@@ -34,11 +34,14 @@ export interface UsePendingNewProfileResult {
 export function usePendingNewProfile({
   isActive,
   getProfileRuntimeConfig,
-  saveProfileSet
+  saveProfileSet,
+  isSwitchInFlight
 }: {
   isActive: boolean
   getProfileRuntimeConfig: () => Promise<GameProfileSet>
   saveProfileSet: (nextProfileSet: GameProfileSet) => Promise<SaveProfileReply>
+  /** The row is switching away, which keeps a "+" profile once it commits. */
+  isSwitchInFlight?: () => boolean
 }): UsePendingNewProfileResult {
   const { notify, announce } = useNotify()
 
@@ -175,12 +178,21 @@ export function usePendingNewProfile({
   // latest-value ref so the empty-deps cleanup can't go stale; double-runs
   // with the discard pipeline (#478) are no-ops because discardPendingProfile
   // clears its ref up front.
+  //
+  // Not when the row unmounts mid-switch (an app-level discard remounts the
+  // list, CodeRabbit on #1136): the switch goes on without the row and keeps
+  // the profile when it commits, and a discard here would race that commit
+  // for which profile ends up active. If the switch then fails, the profile
+  // stays as an ordinary one.
   const discardPendingProfileRef = useRef(discardPendingProfile)
+  const isSwitchInFlightRef = useRef(isSwitchInFlight)
   useEffect(() => {
     discardPendingProfileRef.current = discardPendingProfile
-  }, [discardPendingProfile])
+    isSwitchInFlightRef.current = isSwitchInFlight
+  }, [discardPendingProfile, isSwitchInFlight])
   useEffect(() => {
     return () => {
+      if (isSwitchInFlightRef.current?.()) return
       void discardPendingProfileRef.current()
     }
   }, [])

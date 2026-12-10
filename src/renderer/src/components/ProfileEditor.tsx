@@ -102,11 +102,20 @@ export function ProfileEditor(
       registerSaveHandler('profile-editor', null)
       return
     }
+    // Not while the row switches away (CodeRabbit on #1136): a save from the
+    // bar or a Save All writes this profile as the active one, and landing
+    // after the switch's commit it would switch back. Its edits were already
+    // answered (Save & Switch saved them, Discard & Switch gave them up), and
+    // a "+" profile is kept by the switch.
+    if (isSwitching) {
+      registerSaveHandler('profile-editor', null)
+      return
+    }
     registerSaveHandler('profile-editor', () => handleSave(false))
     return () => {
       registerSaveHandler('profile-editor', null)
     }
-  }, [isDirty, handleSave, registerSaveHandler])
+  }, [isDirty, isSwitching, handleSave, registerSaveHandler])
 
   useEffect(() => {
     // Only register the discard handler when this editor actually has dirty

@@ -158,12 +158,15 @@ let container: HTMLDivElement
 let root: Root | null = null
 let dirtyScope: string | null = null
 let requestDiscardAll: ((intent?: 'revert' | 'leave') => Promise<void>) | null = null
+let requestSaveAll: (() => Promise<boolean>) | null = null
 const closeEditorMock = vi.fn()
+const refreshRunningStateMock = vi.fn(async () => {})
 
 function DirtyProbe() {
   const dirty = useAppDirty()
   dirtyScope = dirty.activeProfileEditorScope
   requestDiscardAll = dirty.requestDiscardAll
+  requestSaveAll = dirty.requestSaveAll
   return null
 }
 
@@ -184,7 +187,7 @@ function Harness({ isRunning, launchLock }: { isRunning: boolean; launchLock: La
         isDimmed={false}
         launchState={IDLE_LAUNCH_STATE}
         launchLock={launchLock}
-        onRunningStateRefresh={vi.fn(async () => {})}
+        onRunningStateRefresh={refreshRunningStateMock}
         onToggleEditor={vi.fn()}
         onCloseEditor={closeEditorMock}
         cacheInitialized={true}
@@ -264,6 +267,7 @@ beforeEach(() => {
   menuState = { newProfileFormOpen: false, newProfileName: '' }
   dirtyScope = null
   getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 1, toStartCount: 0 })
+  refreshRunningStateMock.mockResolvedValue(undefined)
   switchProfileAppsMock.mockResolvedValue({ success: true })
 })
 
@@ -454,6 +458,84 @@ describe('while the switch runs, the editor is read-only and does not close (#92
     expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
     expect(container.querySelector('#profile-editor-ac .pb-4')?.hasAttribute('inert')).toBe(false)
     expect(dirtyScope).toBeNull()
+  })
+})
+
+describe('nothing else ends or undoes a switch while it runs (bots on #1136)', () => {
+  function holdSwitch(): () => Promise<void> {
+    let finish: (reply: { success: boolean }) => void = () => {}
+    switchProfileAppsMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    return async () => {
+      await act(async () => finish({ success: true }))
+      await settle()
+    }
+  }
+
+  // CodeRabbit: a second pick ended the first switch's lock in its finally.
+  test('a second pick while a switch runs is turned away and leaves the lock on', async () => {
+    getProfileSwitchDiffMock.mockResolvedValue({ toStopCount: 0, toStartCount: 0 })
+    let finishRefresh: () => void = () => {}
+    refreshRunningStateMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishRefresh = resolve))
+    )
+    await mountRow({ isRunning: true })
+    await editProfile()
+    await clickProfile('Endurance')
+    await answer('Discard & Switch')
+    expect(refreshRunningStateMock).toHaveBeenCalledTimes(1)
+
+    await clickProfile('Endurance')
+
+    expect(dialog()).toBeNull()
+    expect(container.querySelector('#profile-editor-ac .pb-4')?.hasAttribute('inert')).toBe(true)
+    await act(async () => finishRefresh())
+    await settle()
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
+  })
+
+  // CodeRabbit: a Save from the bar writes the profile being left as active.
+  test('a Save from the bar while the switch runs writes nothing', async () => {
+    const finish = holdSwitch()
+    await mountRow({ isRunning: true })
+    await editProfile()
+    await clickProfile('Endurance')
+    await answer('Discard & Switch')
+    await answer('Switch Profile')
+
+    await act(async () => {
+      await requestSaveAll?.()
+    })
+    await finish()
+
+    expect(saveProfileMock).not.toHaveBeenCalled()
+    expect(currentSet.activeProfileId).toBe('p2')
+  })
+
+  // CodeRabbit and Codex: an app-level discard remounts the list, and the
+  // row's unmount used to remove the "+" profile while the switch still ran.
+  test('a row unmounted mid-switch leaves the "+" profile to the switch', async () => {
+    const finish = holdSwitch()
+    await mountRow({ isRunning: true })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="New profile"]')!.click()
+    })
+    await settle()
+    await clickProfile('Endurance')
+    await answer('Switch Profile')
+
+    await act(async () => {
+      root?.unmount()
+    })
+    root = null
+    await finish()
+
+    expect(currentSet.activeProfileId).toBe('p2')
+    expect(currentSet.profiles.map((profile) => profile.name)).toEqual([
+      'Race Day',
+      'Endurance',
+      'New Profile'
+    ])
   })
 })
 
