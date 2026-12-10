@@ -333,6 +333,7 @@ export function GameList({
               onCloseEditor={() =>
                 setActiveEditorKey((current) => (current === game.key ? null : current))
               }
+              onOpenAppsSettings={() => onNavigate('settings', 'apps')}
               cacheInitialized={true}
             />
           )

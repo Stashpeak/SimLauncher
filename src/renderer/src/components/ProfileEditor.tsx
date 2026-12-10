@@ -33,6 +33,8 @@ export function ProfileEditor(
   props: ProfileEditorProps & {
     /** Where the row registers to ask before its menu replaces this profile (#924). */
     onUnsavedEditsGuard?: (guard: UnsavedEditsGuard | null) => void
+    /** Opens Settings at Utility Apps, from the empty apps list (#1093). */
+    onOpenAppsSettings?: () => void
   }
 ): ReactNode {
   // What a close requested from outside runs once the editor has closed, set
@@ -209,6 +211,7 @@ export function ProfileEditor(
           onDropTargetChange={editor.setDropTarget}
           onDragUtilityIdChange={editor.setDragUtilityId}
           onIconFailed={editor.handleIconFailed}
+          onOpenAppsSettings={props.onOpenAppsSettings}
         />
 
         <ProfileBehaviorSection
