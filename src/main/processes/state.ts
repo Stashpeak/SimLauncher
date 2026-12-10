@@ -240,6 +240,25 @@ export function isLaunchAwaitingElevation(
 }
 
 /**
+ * The pending handoffs of `gameKey` whose slot is one of `slotKeys`: exactly
+ * what `cancelDepartingHandoffs` cancels for the same keys, so the profile
+ * switch plan can count them before it does (#876). By slot, like the cancel,
+ * so a slot whose path was edited or cleared while its prompt waits is still
+ * counted.
+ */
+export function getPendingHandoffsForSlots(
+  gameKey: string,
+  slotKeys: readonly string[]
+): { appKey: string; appPath: string }[] {
+  const wanted = new Set(slotKeys)
+  return Array.from(pendingElevatedHandoffs.values()).flatMap(({ entry }) =>
+    entry.gameKey === gameKey && entry.appKey !== undefined && wanted.has(entry.appKey)
+      ? [{ appKey: entry.appKey, appPath: entry.appPath }]
+      : []
+  )
+}
+
+/**
  * Cancel every still-pending elevated handoff for `gameKey`, or all of them when
  * `gameKey` is undefined (the global "close everything" kill). Each entry
  * removes itself as its callback settles, so this is safe to call on every kill.

@@ -11,8 +11,10 @@ export {
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
   dismissAppIcon,
+  getPendingHandoffsForSlots,
   hasOtherActiveLaunchControllers,
   isLaunchActiveForGame,
+  isLaunchAwaitingElevation,
   registerActiveLaunch,
   unregisterActiveLaunch
 } from './processes/state'
