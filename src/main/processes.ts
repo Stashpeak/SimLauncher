@@ -13,6 +13,7 @@ export {
   dismissAppIcon,
   hasOtherActiveLaunchControllers,
   isLaunchActiveForGame,
+  isLaunchAwaitingElevation,
   registerActiveLaunch,
   unregisterActiveLaunch
 } from './processes/state'

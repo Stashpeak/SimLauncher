@@ -2,11 +2,10 @@ import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 
 import {
   buildActiveProfileLaunchEntries,
-  buildNamedProfileLaunchEntries,
   getNamedProfileLeavingKeys,
-  getProfileLaunchEntryId,
   hasStoredNamedProfile
 } from '../profiles'
+import { planProfileSwitch, selectEntriesToStart } from '../profileSwitchPlan'
 import {
   type KillResult,
   cancelDepartingHandoffs,
@@ -25,8 +24,7 @@ import {
   unregisterActiveLaunch,
   unsubscribeRunningApps
 } from '../processes'
-import { KNOWN_GAME_KEYS, getStoredStringRecord } from '../store'
-import { getExeName, pathsEqual } from '../utils'
+import { KNOWN_GAME_KEYS } from '../store'
 
 /**
  * Returns an error payload when `gameKey` is not a recognised game identifier,
@@ -193,50 +191,14 @@ export function registerLaunchHandlers(): void {
         return profileIdValidationError
       }
 
-      const gamePaths = getStoredStringRecord('gamePaths')
-      const gamePath = gamePaths[gameKey]
-      const { processNames } = await readRunningProcessNames()
-
-      // The game executable itself is excluded from the diff: it is always
-      // left running across a profile switch because the switch only concerns
-      // companion utilities (SimHub, CrewChief, etc.), not the game itself.
-      const utilityEntries = (profileId: string) =>
-        buildNamedProfileLaunchEntries(gameKey, profileId).filter(
-          (entry) => !gamePath || !pathsEqual(entry.path, gamePath)
-        )
-
-      const fromEntries = utilityEntries(fromProfileId)
-      const toEntries = utilityEntries(toProfileId)
-      const toEntryIds = new Set(toEntries.map(getProfileLaunchEntryId))
-      const fromEntryIds = new Set(fromEntries.map(getProfileLaunchEntryId))
-      // Both counts below are shown to the user in a confirmation dialog, so a
-      // name-only reading of "running" put numbers in front of them that no
-      // configured app backed: "stop 2 app(s)" for slots nothing was running,
-      // and "start 0" for slots that were not running at all (#674). One
-      // enumeration answers for both sides of the diff.
-      const runningPaths = await resolveRunningConfiguredPaths(
-        processNames,
-        [...fromEntries, ...toEntries].map((entry) => entry.path)
-      )
-      // Slots that leave the profile and are currently running need to be
-      // stopped. Match on `{key, path}` so a slot whose key changes (different
-      // args) still counts as a stop even when the exe path is unchanged.
-      const stopping = fromEntries.filter(
-        (entry) => !toEntryIds.has(getProfileLaunchEntryId(entry)) && runningPaths.has(entry.path)
-      )
-      const stoppedExeNames = new Set(stopping.map((entry) => getExeName(entry.path)))
-      const toStopCount = stopping.length
-      // A slot that newly enters the profile needs a start when either it isn't
-      // running, or its image is about to be stopped above (same exe, different
-      // key — the incoming slot still needs its own args, so the running process
-      // must be replaced).
-      const toStartCount = toEntries.filter(
-        (entry) =>
-          !fromEntryIds.has(getProfileLaunchEntryId(entry)) &&
-          (stoppedExeNames.has(getExeName(entry.path)) || !runningPaths.has(entry.path))
-      ).length
-
-      return { toStopCount, toStartCount }
+      // The same plan the switch acts on, so the dialog cannot describe a
+      // different operation from the one it authorises (#876). A leaving app
+      // still behind its consent prompt is a stop: the switch cancels it.
+      const plan = await planProfileSwitch(gameKey, fromProfileId, toProfileId)
+      return {
+        toStopCount: plan.close.length + plan.cancelPrompts.length,
+        toStartCount: plan.start.length
+      }
     }
   )
 
@@ -261,22 +223,6 @@ export function registerLaunchHandlers(): void {
       if (!hasStoredNamedProfile(gameKey, toProfileId)) {
         return { success: false, error: 'That profile no longer exists.' }
       }
-
-      const gamePaths = getStoredStringRecord('gamePaths')
-      const gamePath = gamePaths[gameKey]
-
-      const fromEntries = buildNamedProfileLaunchEntries(gameKey, fromProfileId).filter(
-        (entry) => !gamePath || !pathsEqual(entry.path, gamePath)
-      )
-      const toEntries = buildNamedProfileLaunchEntries(gameKey, toProfileId).filter(
-        (entry) => !gamePath || !pathsEqual(entry.path, gamePath)
-      )
-      // Match on `{key, path}` rather than path alone. After the #357
-      // key-based arg refactor, `customapp1` and `customapp2` pointing at
-      // the same exe legitimately carry different `appArgs`, so a slot
-      // move must still trigger a stop + relaunch even though the path is
-      // unchanged.
-      const toEntryIds = new Set(toEntries.map(getProfileLaunchEntryId))
 
       // Mirrors launchProfileApps' own entry gate, and must run BEFORE the
       // registerActiveLaunch below — same eviction reasoning as the
@@ -326,20 +272,12 @@ export function registerLaunchHandlers(): void {
           getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId),
           { except: launchController }
         )
-        const { processNames: processNamesBeforeSwitch } = await readRunningProcessNames()
-
-        // Path-verified, and it has to be, or this action and the dialog that
-        // announced it disagree: `get-profile-switch-diff` counts the same slots
-        // the same way (#674).
-        const runningPathsBeforeSwitch = await resolveRunningConfiguredPaths(
-          processNamesBeforeSwitch,
-          fromEntries.map((entry) => entry.path)
-        )
-        const entriesToStop = fromEntries.filter(
-          (entry) =>
-            !toEntryIds.has(getProfileLaunchEntryId(entry)) &&
-            runningPathsBeforeSwitch.has(entry.path)
-        )
+        // The plan the dialog was built from, asked again now (#876). Leaving
+        // slots are matched by `{key, path}`, not by path alone: two slots on
+        // one exe carry different `appArgs` (#357), so moving an exe between
+        // slots is a stop and a start.
+        const plan = await planProfileSwitch(gameKey, fromProfileId, toProfileId)
+        const entriesToStop = plan.close
         let killResult: KillResult | undefined
 
         if (entriesToStop.length > 0) {
@@ -366,17 +304,15 @@ export function registerLaunchHandlers(): void {
         // is exactly what this is measuring the effect of.
         const runningPathsAfterStop = await resolveRunningConfiguredPaths(
           processNamesAfterStop,
-          toEntries.map((entry) => entry.path)
+          plan.incoming.map((entry) => entry.path)
         )
-        // If we just stopped a slot pointing at the same exe (different key
-        // and args), the incoming slot still needs to start with its own
-        // args — treat that exe as "needs to launch" regardless of post-kill
-        // state. Without this, a same-exe key swap would skip the relaunch and
-        // leave the old args active.
-        const stoppedExeNames = new Set(entriesToStop.map((entry) => getExeName(entry.path)))
-        const entriesToStart = toEntries.filter(
-          (entry) =>
-            stoppedExeNames.has(getExeName(entry.path)) || !runningPathsAfterStop.has(entry.path)
+        // The plan's own rule, against the state the kill phase left. A slot
+        // whose exe was just stopped still starts with its own arguments.
+        const entriesToStart = selectEntriesToStart(
+          gameKey,
+          plan.incoming,
+          runningPathsAfterStop,
+          entriesToStop
         )
 
         if (entriesToStart.length === 0) {

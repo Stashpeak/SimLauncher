@@ -90,7 +90,10 @@ async function loadLaunchHandlers() {
       stateModule.hasOtherActiveLaunchControllers(except),
     // Real, so a test can register a pending handoff and see whether the switch
     // killed it (#873).
-    cancelDepartingHandoffs: stateModule.cancelDepartingHandoffs
+    cancelDepartingHandoffs: stateModule.cancelDepartingHandoffs,
+    // Real, so a registered handoff is what makes an entry count as present
+    // to the switch plan (#876).
+    isLaunchAwaitingElevation: stateModule.isLaunchAwaitingElevation
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -887,4 +890,102 @@ test('switch-profile-apps tells the launch which profile it is launching (#591)'
     [utilB],
     expect.objectContaining({ profileId: 'p-to' })
   )
+})
+
+// #876: the dialog and the switch read one plan. The diff used to count only
+// what the incoming profile ADDED, while the switch started every app it
+// enables that was not running, so two overlapping profiles asked about one
+// start and performed four.
+const util = (n: number) => ({ key: `customapp${n}`, path: `C:/Tools/Util${n}.exe` })
+
+function switchBetween(from: { key: string; path: string }[], to: { key: string; path: string }[]) {
+  buildNamedProfileLaunchEntries.mockImplementation((_gameKey: string, profileId: string) =>
+    profileId === 'p-from' ? [GAME_ENTRY, ...from] : [GAME_ENTRY, ...to]
+  )
+}
+
+const startedEntries = () => (launchProfileApps.mock.calls[0]?.[2] ?? []) as unknown[]
+
+test('overlapping profiles, nothing running: the dialog counts every start the switch makes (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([util(1), util(2), util(3)], [util(1), util(2), util(3), util(4)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe']),
+    succeeded: true
+  })
+
+  const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+
+  expect(startedEntries()).toHaveLength(4)
+  expect(diff).toEqual({ toStopCount: 0, toStartCount: 4 })
+})
+
+test('control: disjoint profiles, the dialog and the switch agree as before (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+
+  const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+
+  expect(diff).toEqual({ toStopCount: 1, toStartCount: 1 })
+  expect(killProfileApps).toHaveBeenCalledWith('iracing', [util(1)], expect.anything())
+  expect(startedEntries()).toEqual([util(2)])
+})
+
+// An app behind its own consent prompt, matched by game, slot and path, is
+// about to start. Counting it as absent promised a start the launch then
+// skipped, and a second prompt if it did not (#873).
+test('an incoming app behind its own consent prompt counts as present, not as a start (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([], [util(1), util(2)])
+  state.registerPendingElevatedHandoff(9101, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: util(1).path,
+    cancel: () => true
+  })
+
+  const diff = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to')
+
+  expect(diff).toEqual({ toStopCount: 0, toStartCount: 1 })
+  expect(startedEntries()).toEqual([util(2)])
+})
+
+test('control: a prompt for the same exe in another slot does not make an app present (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([], [util(1)])
+  state.registerPendingElevatedHandoff(9102, {
+    gameKey: 'iracing',
+    appKey: 'customapp9',
+    appPath: util(1).path,
+    cancel: () => true
+  })
+
+  await expect(
+    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ toStopCount: 0, toStartCount: 1 })
+})
+
+test('a leaving app behind its own consent prompt counts as a stop (#876)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  state.registerPendingElevatedHandoff(9103, {
+    gameKey: 'iracing',
+    appKey: 'customapp1',
+    appPath: util(1).path,
+    cancel: () => true
+  })
+
+  await expect(
+    handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+  ).resolves.toEqual({ toStopCount: 1, toStartCount: 0 })
 })
