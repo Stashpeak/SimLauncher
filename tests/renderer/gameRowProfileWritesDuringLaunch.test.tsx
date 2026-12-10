@@ -581,4 +581,19 @@ describe('#843: on a running row another game still refuses a delete', () => {
       'Default was not deleted. Another game is launching. Try again when it finishes.'
     )
   })
+
+  test("during another game's settle window", async () => {
+    await act(async () => {
+      await lock!.run('acc', async () => ({ settleRemainingMs: 8000 }))
+    })
+    await settle(2)
+    await click(gear())
+    await click(container.querySelector('button[aria-label="Delete profile"]'))
+
+    expect(deleteDialog()).toBeUndefined()
+    expect(summary().profiles).toEqual(['default:Default', 'race:Race', 'wet:Wet'])
+    expect(toasts().find(({ type }) => type === 'warn')?.message).toMatch(
+      /^Default was not deleted\. Launch is settling\. Try again in \ds\.$/
+    )
+  })
 })
