@@ -489,6 +489,8 @@ describe('#843: a write main refuses is not reported as done', () => {
 
     h.fake.refuse = true
     await click(closeGear())
+    // A "+" profile is unsaved work since #980, so closing asks first.
+    await click(byText('Discard'))
 
     expect(toasts()).toEqual([{ message: `New Profile was kept. ${h.REFUSAL}`, type: 'warn' }])
     expect(stored()).toEqual(created)
@@ -510,6 +512,7 @@ describe('#843: a write main refuses is not reported as done', () => {
     // Still a discard-on-close candidate: closing the editor removes it.
     h.fake.refuse = false
     await click(closeGear())
+    await click(byText('Discard'))
     expect(summary()).toEqual({
       active: 'default',
       profiles: ['default:Default', 'race:Race', 'wet:Wet']

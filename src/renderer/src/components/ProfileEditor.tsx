@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ProfileBehaviorSection } from './profile-editor/ProfileBehaviorSection'
 import { ProfileEditorActions } from './profile-editor/ProfileEditorActions'
@@ -35,7 +35,18 @@ export function ProfileEditor(
     onUnsavedEditsGuard?: (guard: UnsavedEditsGuard | null) => void
   }
 ): ReactNode {
-  const editor = useProfileEditor(props)
+  // What a close requested from outside runs once the editor has closed, set
+  // only while its Unsaved Changes dialog is open: the opening of another
+  // row's editor, which closes this one (#980). Every close goes through here.
+  const afterCloseRef = useRef<(() => void) | null>(null)
+  const { onClose: closeRowEditor } = props
+  const onClose = useCallback(() => {
+    const then = afterCloseRef.current
+    afterCloseRef.current = null
+    closeRowEditor()
+    then?.()
+  }, [closeRowEditor])
+  const editor = useProfileEditor({ ...props, onClose })
   const {
     reportProfileEditorDirty,
     registerSaveHandler,
@@ -43,20 +54,22 @@ export function ProfileEditor(
     registerProfileEditorCloseRequestHandler
   } = useAppDirty()
   const scopeId = `${props.gameKey}:${props.activeProfileId}`
-  const { onClose, onDiscarded, onReverted, onLoaded, onUnsavedEditsGuard } = props
+  const { onDiscarded, onReverted, onLoaded, onUnsavedEditsGuard } = props
   const { isDirty, handleSave, handleCloseAttempt } = editor
   const [unsavedEditsAsk, setUnsavedEditsAsk] = useState<{
     action: UnsavedEditsAction
     answer: (proceed: boolean) => void
   } | null>(null)
 
+  // Field edits only: a switch keeps a "+" profile on purpose (#453, #980).
+  const { hasEdits } = editor
   useEffect(() => {
     if (!onUnsavedEditsGuard) return
     onUnsavedEditsGuard((action) =>
-      isDirty ? new Promise((answer) => setUnsavedEditsAsk({ action, answer })) : null
+      hasEdits ? new Promise((answer) => setUnsavedEditsAsk({ action, answer })) : null
     )
     return () => onUnsavedEditsGuard(null)
-  }, [isDirty, onUnsavedEditsGuard])
+  }, [hasEdits, onUnsavedEditsGuard])
 
   // An editor that goes away while it asks (a remount from the store) answers
   // Cancel, so the row's action does not wait on a dialog that is gone.
@@ -129,7 +142,8 @@ export function ProfileEditor(
     // handleCloseAttempt so the editor's own dirty-confirm dialog fires when
     // there are unsaved edits. Without this the X button just unmounts the
     // editor and silently drops user changes (#427).
-    registerProfileEditorCloseRequestHandler(() => {
+    registerProfileEditorCloseRequestHandler((then) => {
+      afterCloseRef.current = then ?? null
       handleCloseAttempt()
     })
     return () => {
@@ -223,9 +237,12 @@ export function ProfileEditor(
         onSave={() => editor.handleSave(false)}
         onDiscard={() => {
           editor.setShowConfirm(false)
-          props.onClose()
+          onClose()
         }}
-        onCancel={() => editor.setShowConfirm(false)}
+        onCancel={() => {
+          afterCloseRef.current = null
+          editor.setShowConfirm(false)
+        }}
       />
 
       <ConfirmDialog

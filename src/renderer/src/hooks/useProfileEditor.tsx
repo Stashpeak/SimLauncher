@@ -56,6 +56,9 @@ export interface ProfileEditorProps {
   // empty until then, so a scroll that needs the editor's height waits for it.
   onLoaded?: () => void
   onLaunchRequest?: (handleLaunch: () => void) => void
+  // The profile on screen is a "+" profile nobody has kept yet: unsaved work
+  // with no field changed (#980).
+  isProvisional?: boolean
   // Runs the editor's launch under the row's launch lock, which holds it for
   // main's settle window afterwards (#875). Without one the launch just runs.
   runLaunch?: (launch: () => Promise<LaunchReply>) => Promise<LaunchReply>
@@ -111,7 +114,13 @@ export interface UseProfileEditorResult {
   >
   setDragUtilityId: Dispatch<SetStateAction<string | null>>
   setDropTarget: Dispatch<SetStateAction<{ id: string; placement: 'before' | 'after' } | null>>
+  /** Unsaved work: field edits, or a "+" profile not kept yet (#980). */
   isDirty: boolean
+  /**
+   * Field edits only. Launching and switching away keep a "+" profile on
+   * purpose (#453), so they ask about these and not about the profile.
+   */
+  hasEdits: boolean
   handleCloseAttempt: () => void
   handleCreateProfileAttempt: () => void
   handleToggleUtility: (key: string) => void
@@ -143,7 +152,8 @@ export function useProfileEditor({
   onProfileCommitted,
   onLaunchRequest,
   runLaunch,
-  getLaunchRefusal
+  getLaunchRefusal,
+  isProvisional = false
 }: ProfileEditorProps): UseProfileEditorResult {
   const { notify } = useNotify()
   const {
@@ -324,7 +334,9 @@ export function useProfileEditor({
     ]
   )
 
-  const { isDirty, resetDirty } = useDirtyTracking(currentProfileState, loading)
+  const { isDirty: hasEdits, resetDirty } = useDirtyTracking(currentProfileState, loading)
+  // Not while loading: a Save then would write the editor's empty defaults.
+  const isDirty = hasEdits || (isProvisional && !loading)
 
   const handleCloseAttempt = useCallback(() => {
     if (isDirty) {
@@ -587,12 +599,12 @@ export function useProfileEditor({
   ])
 
   const handleLaunch = useCallback(async () => {
-    if (isDirty) {
+    if (hasEdits) {
       setShowLaunchConfirm(true)
     } else {
       await executeLaunch()
     }
-  }, [isDirty, executeLaunch, setShowLaunchConfirm])
+  }, [hasEdits, executeLaunch, setShowLaunchConfirm])
 
   // The one write behind both save paths. They used to build the profile twice,
   // which is how a new field gets saved by one and silently lost by the other
@@ -808,6 +820,7 @@ export function useProfileEditor({
     setDragUtilityId,
     setDropTarget,
     isDirty,
+    hasEdits,
     handleCloseAttempt,
     handleCreateProfileAttempt,
     handleToggleUtility,

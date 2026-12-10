@@ -126,11 +126,12 @@ export function GameRow({
     setActiveProfile
   } = useGameProfile(game.key, isActive)
 
-  const { createProfile, discardPendingProfile, keepPendingProfile } = usePendingNewProfile({
-    isActive,
-    getProfileRuntimeConfig,
-    saveProfileSet
-  })
+  const { pendingNewProfileId, createProfile, discardPendingProfile, keepPendingProfile } =
+    usePendingNewProfile({
+      isActive,
+      getProfileRuntimeConfig,
+      saveProfileSet
+    })
 
   // The rendered half of the lock. Continuations that suspended on an IPC call
   // read `launchLock.read()` instead: a prop is the answer from before they
@@ -640,22 +641,28 @@ export function GameRow({
   const rowRef = useRef<HTMLDivElement | null>(null)
   const { requestProfileEditorClose } = useAppDirty()
 
+  const openEditor = () => {
+    onToggleEditor()
+    // Defer one tick so the editor panel has started its CSS expand
+    // transition before scrollIntoView measures the row's new height.
+    setTimeout(() => {
+      rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 50)
+  }
+
   const handleToggle = () => {
     // Closing: route through the editor's own dirty-confirm flow so unsaved
     // edits aren't silently dropped when the user clicks the X (#427). When
     // no editor is registered (clean / wrong row), the call returns false
     // and we fall through to the plain toggle.
-    if (isActive && requestProfileEditorClose()) {
+    if (isActive) {
+      if (!requestProfileEditorClose()) onToggleEditor()
       return
     }
-    onToggleEditor()
-    if (!isActive && rowRef.current) {
-      // Defer one tick so the editor panel has started its CSS expand
-      // transition before scrollIntoView measures the row's new height.
-      setTimeout(() => {
-        rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 50)
-    }
+    // Opening this row closes another row's open editor, so that editor is
+    // asked first, as its own close would ask, and this one opens only once
+    // it has closed. Before #980 it was unmounted with its edits.
+    if (!requestProfileEditorClose(openEditor)) openEditor()
   }
 
   // Closing (#957) or reverting (#951) the editor from inside leaves focus on the gear.
@@ -795,6 +802,7 @@ export function GameRow({
                 onLoaded={editorHandOff.loaded}
                 onCreateProfile={() => void createProfile('New Profile', { trackAsPending: true })}
                 onProfileCommitted={keepPendingProfile}
+                isProvisional={pendingNewProfileId === profileSet.activeProfileId}
                 onUnsavedEditsGuard={registerUnsavedEditsGuard}
                 onDiscarded={discardPendingProfile}
                 getLaunchRefusal={getLaunchRefusal}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createProfileId,
   getActiveGameProfile,
@@ -9,6 +9,11 @@ import { useNotify } from '../components/Notify'
 import type { SaveProfileReply } from './useGameProfile'
 
 export interface UsePendingNewProfileResult {
+  /**
+   * The pending "+" profile, for rendering: the editor reads it as unsaved
+   * work, with the save bar and the Unsaved Changes dialog (#980).
+   */
+  pendingNewProfileId: string | null
   /**
    * Creates a profile as a copy of the active one and makes it active. With
    * `trackAsPending` (the editor's "+") it is provisional until it is kept.
@@ -43,6 +48,12 @@ export function usePendingNewProfile({
     newProfileId: string
     previousActiveProfileId: string
   } | null>(null)
+  const [pendingNewProfileId, setPendingNewProfileId] = useState<string | null>(null)
+  // Every write goes through here, so the rendered copy never disagrees with the ref.
+  const setPending = useCallback((next: typeof pendingNewProfileRef.current) => {
+    pendingNewProfileRef.current = next
+    setPendingNewProfileId(next?.newProfileId ?? null)
+  }, [])
   // Mirror of isActive readable from async tails (createProfile) where the
   // captured prop would be stale.
   const isActiveRef = useRef(isActive)
@@ -58,7 +69,7 @@ export function usePendingNewProfile({
     if (!pending) {
       return
     }
-    pendingNewProfileRef.current = null
+    setPending(null)
     const latest = await getProfileRuntimeConfig()
     if (!latest.profiles.some((profile) => profile.id === pending.newProfileId)) {
       return
@@ -78,7 +89,7 @@ export function usePendingNewProfile({
       const name = latest.profiles.find((profile) => profile.id === pending.newProfileId)?.name
       notify(`${name ?? 'The new profile'} was kept. ${restored.error}`, 'warn')
     }
-  }, [getProfileRuntimeConfig, notify, saveProfileSet])
+  }, [getProfileRuntimeConfig, notify, saveProfileSet, setPending])
 
   const createProfile = async (name: string, options?: { trackAsPending?: boolean }) => {
     const trimmedName = name.trim()
@@ -120,39 +131,32 @@ export function usePendingNewProfile({
       return
     }
     if (options?.trackAsPending) {
-      pendingNewProfileRef.current = { newProfileId: newProfile.id, previousActiveProfileId }
+      setPending({ newProfileId: newProfile.id, previousActiveProfileId })
       // If the editor was closed while this save was in flight, the close effect
       // already ran while the ref was still null and won't re-fire, so discard
       // the freshly-persisted profile now that the store is consistent (#453).
       if (!isActiveRef.current) {
         void discardPendingProfile()
-        // Nothing to announce: the profile is already on its way out, and
-        // "Save it to keep it" would offer to keep something that is gone
+        // Nothing to announce: the profile is already on its way out
         // (Codex on #972).
         return
       }
     } else {
-      pendingNewProfileRef.current = null
+      setPending(null)
     }
     // A "+" profile is provisional: it is kept only once saved, launched or
-    // switched away from, and closing the editor discards it on purpose (#453).
-    // "Created profile" told the user the opposite and the profile then
-    // vanished without a word, so say what keeps it instead (#949). Held for
-    // 5 s because it is an instruction, not a confirmation.
+    // switched away from (#453). The save bar now says it is unsaved and does
+    // not expire, and leaving asks (#980), which replaces #949's 5 s
+    // instruction. A short confirmation stays: the bar appearing is no
+    // announcement, being a live region inserted with its text already in it.
     if (options?.trackAsPending) {
-      notify(
-        `Added ${newProfile.name}. Save it to keep it. Closing the editor discards it.`,
-        'success',
-        5000
-      )
+      notify(`Added ${newProfile.name}.`, 'success')
     } else {
       notify(`Created profile ${newProfile.name}`, 'success')
     }
   }
 
-  const keepPendingProfile = useCallback(() => {
-    pendingNewProfileRef.current = null
-  }, [])
+  const keepPendingProfile = useCallback(() => setPending(null), [setPending])
 
   // When this row's editor closes for ANY reason -- explicit close / discard, or
   // being collapsed because another row's (or Settings') editor was opened --
@@ -180,5 +184,5 @@ export function usePendingNewProfile({
     }
   }, [])
 
-  return { createProfile, discardPendingProfile, keepPendingProfile }
+  return { pendingNewProfileId, createProfile, discardPendingProfile, keepPendingProfile }
 }

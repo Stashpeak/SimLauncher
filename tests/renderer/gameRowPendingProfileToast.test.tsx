@@ -3,7 +3,9 @@
  * (saved, launched or switched away from), and closing the editor discards it
  * on purpose (#453). The toast said "Created profile New Profile", the phrasing
  * the app uses for things that persist, so the user was told a profile existed
- * and then lost it without a word (#949).
+ * and then lost it without a word (#949). #949 made the toast an instruction;
+ * since #980 the save bar and the Unsaved Changes dialog carry that, and the
+ * toast only confirms the click.
  *
  * The editor is a stub: what is under test is what GameRow says when its "+"
  * callback fires, not the editor's own tree.
@@ -163,18 +165,14 @@ afterEach(async () => {
 })
 
 describe('what the app says when a profile is created (#949)', () => {
-  test('the editor "+" says the profile is provisional and how it is lost', async () => {
+  test('the editor "+" confirms the click without calling the profile created', async () => {
     await renderRow()
     await click('New profile')
 
-    // The load-bearing assertion. Before the fix this was
-    // "Created profile New Profile" at the default duration, a completed fact
-    // about a profile that closing the editor then removed.
-    expect(notifyMock).toHaveBeenCalledWith(
-      'Added New Profile. Save it to keep it. Closing the editor discards it.',
-      'success',
-      5000
-    )
+    // Before #949 this was "Created profile New Profile", a completed fact
+    // about a profile that closing the editor then removed. #980 moved what
+    // keeps it to the save bar, which does not expire.
+    expect(notifyMock).toHaveBeenCalledWith('Added New Profile.', 'success')
     expect(notifyMock).not.toHaveBeenCalledWith(
       expect.stringContaining('Created profile'),
       expect.anything()
