@@ -157,6 +157,7 @@ const SETTLING_LOCK: LaunchLockHandle = {
 let container: HTMLDivElement
 let root: Root | null = null
 let dirtyScope: string | null = null
+const closeEditorMock = vi.fn()
 
 function DirtyProbe() {
   dirtyScope = useAppDirty().activeProfileEditorScope
@@ -182,7 +183,7 @@ function Harness({ isRunning, launchLock }: { isRunning: boolean; launchLock: La
         launchLock={launchLock}
         onRunningStateRefresh={vi.fn(async () => {})}
         onToggleEditor={vi.fn()}
-        onCloseEditor={vi.fn()}
+        onCloseEditor={closeEditorMock}
         cacheInitialized={true}
       />
     </AppDirtyProvider>
@@ -286,6 +287,9 @@ describe('a profile switch with unsaved edits in the editor asks first (#924)', 
       button.textContent?.trim()
     )
     expect(labels).toEqual(['Save & Switch', 'Discard & Switch', 'Cancel'])
+    // The menu closes before the dialog opens, without its own focus hand-back
+    // (Codex P1 on #884).
+    expect(closeProfileMenuMock).toHaveBeenCalledWith(false)
     expect(setActiveProfileMock).not.toHaveBeenCalled()
     expect(saveProfileMock).not.toHaveBeenCalled()
   })
@@ -379,6 +383,23 @@ describe('a running switch: the edits question, then the switch confirmation (#9
     expect(launchWithProfileToggle().getAttribute('aria-checked')).toBe('false')
   })
 
+  test('Save, then Keep Current: the edit is saved and nothing switches', async () => {
+    await mountRow({ isRunning: true })
+    await editProfile()
+    await clickProfile('Endurance')
+
+    await answer('Save & Switch')
+    await answer('Keep Current')
+
+    expect(saveProfileMock).toHaveBeenCalledTimes(1)
+    expect(currentSet.profiles.find((profile) => profile.id === 'p1')?.launchAutomatically).toBe(
+      false
+    )
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(currentSet.activeProfileId).toBe('p1')
+  })
+
   test('Discard, then Switch Profile: the switch runs once and is not asked again', async () => {
     await mountRow({ isRunning: true })
     await editProfile()
@@ -391,6 +412,44 @@ describe('a running switch: the edits question, then the switch confirmation (#9
     expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
     expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
     expect(saveProfileMock).not.toHaveBeenCalled()
+    expect(dirtyScope).toBeNull()
+  })
+})
+
+describe('while the switch runs, the editor is read-only and does not close (#924)', () => {
+  // The commit remounts the editor, so an edit typed or a close dialog opened
+  // while `switchProfileApps` runs would go with it, unasked.
+  test('the editor is inert, and the gear and Escape do nothing, until the commit', async () => {
+    let finish: (reply: { success: boolean }) => void = () => {}
+    switchProfileAppsMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    await mountRow({ isRunning: true })
+    await editProfile()
+    await clickProfile('Endurance')
+    await answer('Discard & Switch')
+    await answer('Switch Profile')
+    expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
+
+    const editorWrapper = container.querySelector('#profile-editor-ac .pb-4')
+    expect(editorWrapper?.hasAttribute('inert')).toBe(true)
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Close profile settings for Assetto Corsa"]'
+        )!
+        .click()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(closeEditorMock).not.toHaveBeenCalled()
+
+    await act(async () => finish({ success: true }))
+    await settle()
+
+    expect(setActiveProfileMock).toHaveBeenCalledWith('p2')
+    expect(container.querySelector('#profile-editor-ac .pb-4')?.hasAttribute('inert')).toBe(false)
     expect(dirtyScope).toBeNull()
   })
 })

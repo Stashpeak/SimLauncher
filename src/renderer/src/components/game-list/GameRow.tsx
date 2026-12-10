@@ -97,6 +97,8 @@ export function GameRow({
   cacheInitialized: boolean
 }): ReactNode {
   const { notify, announce } = useNotify()
+  // A switch of this row is past its launch refusal and not finished yet.
+  const [switchInFlight, setSwitchInFlight] = useState(false)
   const [profileSwitchConfirm, setProfileSwitchConfirm] = useState<{
     nextProfileId: string
     nextProfileName: string
@@ -217,6 +219,19 @@ export function GameRow({
       return
     }
 
+    // From the question to the commit the editor is read-only and does not
+    // close: a running switch takes seconds, and the commit remounts the
+    // editor, so an edit typed in that time, or a close dialog opened, would
+    // go with it unasked (#924). A row's own gear and Escape do nothing then.
+    setSwitchInFlight(true)
+    try {
+      await continueSwitch(nextProfileId, confirmed)
+    } finally {
+      setSwitchInFlight(false)
+    }
+  }
+
+  const continueSwitch = async (nextProfileId: string, confirmed: boolean) => {
     // After the refusal, so a switch that is refused never asks first (#875,
     // decision 9): asked the other way round, "Discard & Switch" could drop the
     // edits for a switch that then did not happen. Discard itself drops
@@ -780,7 +795,7 @@ export function GameRow({
       >
         <div className="overflow-hidden">
           {isActive && (
-            <div className="pb-4">
+            <div className="pb-4" inert={switchInFlight}>
               {/* Keyed so a profile change remounts the editor instead of
                   reusing the instance. useDirtyTracking captures its baseline
                   once and only resetDirty clears it, so a reused instance
@@ -803,6 +818,7 @@ export function GameRow({
                 onCreateProfile={() => void createProfile('New Profile', { trackAsPending: true })}
                 onProfileCommitted={keepPendingProfile}
                 isProvisional={pendingNewProfileId === profileSet.activeProfileId}
+                isSwitching={switchInFlight}
                 onUnsavedEditsGuard={registerUnsavedEditsGuard}
                 onDiscarded={discardPendingProfile}
                 getLaunchRefusal={getLaunchRefusal}

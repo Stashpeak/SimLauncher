@@ -54,7 +54,7 @@ export function ProfileEditor(
     registerProfileEditorCloseRequestHandler
   } = useAppDirty()
   const scopeId = `${props.gameKey}:${props.activeProfileId}`
-  const { onDiscarded, onReverted, onLoaded, onUnsavedEditsGuard } = props
+  const { onDiscarded, onReverted, onLoaded, onUnsavedEditsGuard, isSwitching } = props
   const { isDirty, handleSave, handleCloseAttempt } = editor
   const [unsavedEditsAsk, setUnsavedEditsAsk] = useState<{
     action: UnsavedEditsAction
@@ -143,13 +143,16 @@ export function ProfileEditor(
     // there are unsaved edits. Without this the X button just unmounts the
     // editor and silently drops user changes (#427).
     registerProfileEditorCloseRequestHandler((then) => {
+      // Refused whole while the row switches, or `then` would wait here and
+      // run on some later, unrelated close.
+      if (isSwitching) return
       afterCloseRef.current = then ?? null
       handleCloseAttempt()
     })
     return () => {
       registerProfileEditorCloseRequestHandler(null)
     }
-  }, [handleCloseAttempt, registerProfileEditorCloseRequestHandler])
+  }, [handleCloseAttempt, isSwitching, registerProfileEditorCloseRequestHandler])
 
   const headingId = useId()
 

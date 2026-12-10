@@ -284,6 +284,10 @@ afterEach(async () => {
 describe('#1130: a running-row switch keeps what was saved while it ran', () => {
   beforeEach(() => render(true))
 
+  // In the app the editor is read-only while its row switches (#924), and
+  // jsdom does not enforce `inert`, so this is now a stand-in for any write
+  // that lands in that window. What it pins is #1130's: the commit sends only
+  // the id, and does not write back the set it read before the switch.
   test('an editor rename saved during the switch survives it, and the dropdown shows it', async () => {
     await startConfirmedSwitchToRace()
     await click(gear())

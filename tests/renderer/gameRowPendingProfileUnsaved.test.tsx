@@ -350,6 +350,32 @@ describe('a "+" profile counts as unsaved work (#980)', () => {
     expect(saveBar()).toBeNull()
   })
 
+  test('Escape asks too, as any close does', async () => {
+    await addPendingProfile()
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    await settle()
+    await click(inDialog('Discard'))
+
+    expect(names()).toEqual(['Default', 'Race'])
+    expect(editor(AC)).toBeNull()
+  })
+
+  test('with a field edited too, Discard & Switch drops the edit and keeps the profile', async () => {
+    await addPendingProfile()
+    await click(launchToggle(AC))
+
+    await click(menuItem(AC, 'Race'))
+    await click(inDialog('Discard & Switch'))
+
+    expect(names()).toEqual(['Default', 'Race', 'New Profile'])
+    expect(activeName()).toBe('Race')
+    expect(stored().profiles[2].launchAutomatically).toBeUndefined()
+    expect(saveBar()).toBeNull()
+  })
+
   test('launching keeps it, without asking', async () => {
     await addPendingProfile()
 

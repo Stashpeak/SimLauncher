@@ -59,6 +59,10 @@ export interface ProfileEditorProps {
   // The profile on screen is a "+" profile nobody has kept yet: unsaved work
   // with no field changed (#980).
   isProvisional?: boolean
+  // The row is switching away from this profile: the editor does not close
+  // until the switch ends, since the switch's commit would discard any close
+  // dialog opened meanwhile (#924).
+  isSwitching?: boolean
   // Runs the editor's launch under the row's launch lock, which holds it for
   // main's settle window afterwards (#875). Without one the launch just runs.
   runLaunch?: (launch: () => Promise<LaunchReply>) => Promise<LaunchReply>
@@ -153,7 +157,8 @@ export function useProfileEditor({
   onLaunchRequest,
   runLaunch,
   getLaunchRefusal,
-  isProvisional = false
+  isProvisional = false,
+  isSwitching = false
 }: ProfileEditorProps): UseProfileEditorResult {
   const { notify } = useNotify()
   const {
@@ -339,12 +344,13 @@ export function useProfileEditor({
   const isDirty = hasEdits || (isProvisional && !loading)
 
   const handleCloseAttempt = useCallback(() => {
+    if (isSwitching) return
     if (isDirty) {
       setShowConfirm(true)
     } else {
       onClose()
     }
-  }, [isDirty, onClose])
+  }, [isDirty, isSwitching, onClose])
 
   // Invoked by the "+" (New Profile) button in ProfileNameSection.
   // If the editor has unsaved changes we show a dedicated confirm dialog first
