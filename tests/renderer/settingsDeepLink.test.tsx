@@ -166,6 +166,21 @@ describe('Settings deep-link auto-expand (#642 / #583)', () => {
     }
   })
 
+  test("focus lands on the target section's header once it is in view (#1093)", async () => {
+    const harness = await renderSettings('apps')
+    try {
+      expect(sectionButton(harness.container, 'apps').getAttribute('aria-expanded')).toBe('true')
+      await flushDeferredScroll()
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1)
+      expect(scrollIntoViewMock.mock.contexts[0]).toBe(
+        harness.container.querySelector('[data-section="apps"]')
+      )
+      expect(document.activeElement).toBe(sectionButton(harness.container, 'apps'))
+    } finally {
+      harness.unmount()
+    }
+  })
+
   test('prefers-reduced-motion uses an instant (auto) scroll', async () => {
     stubMatchMedia(true)
     const harness = await renderSettings('games')
@@ -185,6 +200,7 @@ describe('Settings deep-link auto-expand (#642 / #583)', () => {
       await flushDeferredScroll()
       expect(scrollIntoViewMock).not.toHaveBeenCalled()
       expect(onConsumed).not.toHaveBeenCalled()
+      expect(harness.container.contains(document.activeElement)).toBe(false)
     } finally {
       harness.unmount()
     }

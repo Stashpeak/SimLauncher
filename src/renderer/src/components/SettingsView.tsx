@@ -82,6 +82,12 @@ function SettingsViewContent({
     const timer = window.setTimeout(() => {
       const node = rootRef.current?.querySelector<HTMLElement>(`[data-section="${targetSection}"]`)
       node?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+      // Focus follows the scroll to the section's own header (#1093). The view
+      // switch left it at the top of Settings, so the first Tab went to About
+      // and scrolled the page back up, and a keyboard user then tabbed through
+      // every section above, the 29 game rows included, to reach Utility Apps.
+      // A screen reader now hears the section's name instead of "Settings".
+      node?.querySelector<HTMLElement>('button[aria-expanded]')?.focus({ preventScroll: true })
       // Clear the target only AFTER it's handled, so re-requesting the SAME
       // section (e.g. onboarding while Settings is already open) is a real state
       // change that re-fires this effect. Clearing earlier would also cancel
