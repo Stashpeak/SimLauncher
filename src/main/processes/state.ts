@@ -75,7 +75,8 @@ const activeLaunchControllers = new Map<string, AbortController>()
 
 /**
  * Games seen running in a succeeded tasklist read, mapped to the monotonic
- * timestamp of the FIRST read in the current streak (#204).
+ * timestamp of the FIRST read in the current streak (#204), and the process
+ * names this session has watched.
  *
  * A timestamp rather than a bare marker because auto-close only treats a
  * disappearance as the end of a session once the game has been running for
@@ -91,8 +92,19 @@ const activeLaunchControllers = new Map<string, AbortController>()
  * resolves. The scan would then see no active launch, consume the PREVIOUS
  * session's marker and close the companions the launch had just started
  * (Codex on #826).
+ *
+ * The names travel with the evidence because evidence gathered for one watched
+ * set must never arm a close for another (#874, decision 8). A session keeps
+ * every name it has watched: the game path repointed, or a secondary removed,
+ * while the game runs does not make the game look gone, because the process
+ * still runs under the name the session started with.
  */
-export const gamesSeenRunning = new Map<string, number>()
+export interface GameSessionEvidence {
+  since: number
+  exeNames: ReadonlySet<string>
+}
+
+export const gamesSeenRunning = new Map<string, GameSessionEvidence>()
 
 /**
  * Monotonic count of launches registered per game (#204).
@@ -611,7 +623,9 @@ export function describeProcessState(now = Date.now()) {
     gamesHeldDuringClose: Object.fromEntries(closingGameKeys),
     // performance.now() values, so only meaningful against each other and
     // against the auto-close section, which reports on the same clock.
-    gamesSeenRunningSince: Object.fromEntries(gamesSeenRunning),
+    gamesSeenRunningSince: Object.fromEntries(
+      Array.from(gamesSeenRunning, ([gameKey, evidence]) => [gameKey, evidence.since])
+    ),
     runningProcesses: Array.from(runningProcesses, ([key, entry]) => ({
       key,
       pid: entry.process.pid,

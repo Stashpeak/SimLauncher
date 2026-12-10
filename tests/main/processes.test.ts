@@ -853,6 +853,7 @@ async function loadProcessModules() {
     getLaunchSettleRemainingMs: spawnModule.getLaunchSettleRemainingMs,
     spawnDetachedApp: spawnModule.spawnDetachedApp,
     killLaunchedApps: killModule.killLaunchedApps,
+    getProfileCompanionTargets: killModule.getProfileCompanionTargets,
     killProfileApps: killModule.killProfileApps,
     finalizeKillAttempts: killModule.finalizeKillAttempts,
     pruneUnclosedProcesses: killModule.pruneUnclosedProcesses,
@@ -4992,6 +4993,130 @@ test('killLaunchedApps marks not-found full-path app as elevated when image stil
     elevated: true
   })
   expect(runningProcesses.has('c:\\tools\\simhub.exe')).toBe(false)
+})
+
+// #827 (decision 8): auto-close resolves its targets when it arms and hands
+// them to the close 15 seconds later. A profile edited inside that window must
+// neither add an app the session never had nor spare one it had.
+const GARAGE61_ONLY = {
+  ac: {
+    activeProfileId: 'default',
+    profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'garage61', enabled: true }] }]
+  }
+}
+const SIMHUB_ONLY = {
+  ac: {
+    activeProfileId: 'default',
+    profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'simhub', enabled: true }] }]
+  }
+}
+
+function runBothCompanions() {
+  processNames.add('garage61 telemetry agent.exe')
+  markExistingPath('C:/Tools/SimHub.exe')
+  processNames.add('simhub.exe')
+  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '4321')
+}
+
+const GARAGE61_IMAGE_KILL = ['/IM', 'garage61 telemetry agent.exe', '/T', '/F']
+const SIMHUB_PID_KILL = ['/PID', '4321', '/T', '/F']
+const taskkillArgs = () =>
+  execFileCalls.filter((call) => call.command === 'taskkill').map((call) => call.args)
+
+test('a close given its targets acts on them, not on the profile as edited since (#827)', async () => {
+  const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+    profiles: GARAGE61_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  const armedTargets = getProfileCompanionTargets('ac')
+
+  // Inside the window: Garage61 switched off, SimHub switched on.
+  storeData.profiles = SIMHUB_ONLY
+  runBothCompanions()
+
+  await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+  expect(taskkillArgs()).toContainEqual(GARAGE61_IMAGE_KILL)
+  expect(taskkillArgs()).not.toContainEqual(SIMHUB_PID_KILL)
+})
+
+// The resolver never returns a configured game exe or a secondary (#932), and
+// a snapshot must not get past that because another game was set up inside the
+// window.
+test('a target that became a configured game exe since arming is not closed (#827)', async () => {
+  const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+    profiles: SIMHUB_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  const armedTargets = getProfileCompanionTargets('ac')
+
+  storeData.gamePaths = { acc: 'C:/Tools/SimHub.exe' }
+  runBothCompanions()
+
+  await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+  expect(taskkillArgs()).not.toContainEqual(SIMHUB_PID_KILL)
+})
+
+// The rest of the resolver's never-a-target rules (#932): a secondary of any
+// profile, by path or by name (the review bot on #1133).
+test.each([
+  ['a path target', SIMHUB_ONLY, 'C:/Tools/SimHub.exe', SIMHUB_PID_KILL],
+  ['a curated name target', GARAGE61_ONLY, 'Garage61 telemetry agent.exe', GARAGE61_IMAGE_KILL]
+])(
+  '%s that became a secondary since arming is not closed (#827)',
+  async (_case, armedProfiles, secondary, kill) => {
+    const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+      profiles: armedProfiles,
+      appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+    })
+    const armedTargets = getProfileCompanionTargets('ac')
+
+    storeData.profiles = {
+      ...armedProfiles,
+      acc: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [secondary] }]
+      }
+    }
+    runBothCompanions()
+
+    await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+    expect(taskkillArgs()).not.toContainEqual(kill)
+  }
+)
+
+// The resolver drops a utility path whose file is gone, and a snapshot must
+// too: a path that is no longer a file falls back to `taskkill /IM`, which
+// reaches every same-named process (CodeRabbit on #1133).
+test('a path target whose file is gone by the close is not closed by name (#827)', async () => {
+  const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+    profiles: SIMHUB_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  markExistingPath('C:/Tools/SimHub.exe')
+  const armedTargets = getProfileCompanionTargets('ac')
+
+  existingPaths.clear()
+  processNames.add('simhub.exe')
+
+  await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+  expect(taskkillArgs()).not.toContainEqual(['/IM', 'simhub.exe', '/T', '/F'])
+})
+
+test('control: a close without targets resolves the profile as it is now (#827)', async () => {
+  const { killLaunchedApps } = await loadProcessModulesWithStore({
+    profiles: SIMHUB_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  runBothCompanions()
+
+  await killLaunchedApps('ac')
+
+  expect(taskkillArgs()).toContainEqual(SIMHUB_PID_KILL)
+  expect(taskkillArgs()).not.toContainEqual(GARAGE61_IMAGE_KILL)
 })
 
 test('killLaunchedApps treats not-found full-path app as closed when image no longer exists', async () => {

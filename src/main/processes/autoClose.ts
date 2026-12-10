@@ -11,9 +11,14 @@ import { getStoredStringRecord } from '../store'
 import { getExeName, isTrackableSecondaryExe, isValidExePath } from '../utils'
 import { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } from '../../shared/domain/autoCloseTiming'
 
-import { killLaunchedApps } from './kill'
+import { getProfileCompanionTargets, killLaunchedApps, type CompanionTarget } from './kill'
 import { registerProcessScanObserver, type ProcessScanObserver } from './running'
-import { gamesSeenRunning, getLaunchGeneration, isLaunchActiveForGame } from './state'
+import {
+  gamesSeenRunning,
+  getLaunchGeneration,
+  isLaunchActiveForGame,
+  type GameSessionEvidence
+} from './state'
 import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
 import type { RunningProcessNamesResult } from './tasklist'
 
@@ -146,25 +151,75 @@ function getArmedGameExeNames(gameKey: string): Set<string> {
 }
 
 /**
+ * What this game's session watches: every name it has watched so far plus
+ * whatever is configured now (#874, decision 8).
+ *
+ * The configuration alone is not enough, because it can change while the game
+ * runs. Repointing the game path, removing a secondary, or switching to a
+ * profile with other secondaries used to swap the watched set for one the game
+ * is not running under, and the evidence gathered for the old set then armed a
+ * close against the new one: the companions closed while the game played on
+ * (measured on 1.3.0). A name the session watched stays watched until the
+ * session ends, and a name added mid-session counts at once.
+ *
+ * Compared by value on every scan rather than hooked to saves, so every way the
+ * configuration can change is covered, and a save that changes nothing changes
+ * nothing here either. Contention (`hasContestedExeName`) is still judged on
+ * the configured names: that is about what the user has set up now.
+ */
+function getWatchedExeNames(gameKey: string, sessionNames?: Iterable<string>): Set<string> {
+  return new Set([...(sessionNames ?? []), ...getArmedGameExeNames(gameKey)])
+}
+
+/**
+ * The names this game's session has watched: from its evidence while it runs,
+ * and from the pending close once it has ended, since arming consumes the
+ * evidence. Without the second, a game that comes back inside the window under
+ * a name only the session knew (a path repointed mid-session) would not cancel
+ * the close the way one under its configured name does.
+ *
+ * A pending close lends its names only while it still belongs to the session
+ * it was armed for. A launch that registers and ends between two scans leaves
+ * the timer in place, doomed by the generation check, and its old names must
+ * not seed the new session (CodeRabbit on #1133).
+ */
+function getSessionExeNames(gameKey: string): ReadonlySet<string> | undefined {
+  const evidence = gamesSeenRunning.get(gameKey)
+  if (evidence) {
+    return evidence.exeNames
+  }
+  const pending = pendingAutoCloses.get(gameKey)
+  return pending && isSameArming(gameKey, pending.armed) ? pending.armed.exeNames : undefined
+}
+
+/**
  * What was true when the window was armed, so the eventual kill can prove it is
  * still acting on that same intent rather than on whatever is configured 15
  * seconds later.
  */
 interface ArmedSnapshot {
   profileId: string | undefined
-  exeNames: Set<string>
+  // The names the session watched up to its end. The final check adds what is
+  // configured by then, the same union the observer uses.
+  exeNames: ReadonlySet<string>
   launchGeneration: number
   // Carried so the failed-read path can put the streak back exactly as it was,
   // rather than restarting the clock and demanding another MIN_SESSION_MS.
   seenRunningSince: number
+  // What the close acts on, resolved now rather than when the timer fires: the
+  // companions of the session that ended, not of the profile as edited inside
+  // the window. Enabling an app in the window does not get it closed, and
+  // disabling one does not spare it (#827, decision 8).
+  companionTargets: ReadonlyMap<string, CompanionTarget>
 }
 
-function captureArming(gameKey: string, seenRunningSince: number): ArmedSnapshot {
+function captureArming(gameKey: string, evidence: GameSessionEvidence): ArmedSnapshot {
   return {
     profileId: getActiveProfileId(gameKey),
-    exeNames: getArmedGameExeNames(gameKey),
+    exeNames: evidence.exeNames,
     launchGeneration: getLaunchGeneration(gameKey),
-    seenRunningSince
+    seenRunningSince: evidence.since,
+    companionTargets: getProfileCompanionTargets(gameKey)
   }
 }
 
@@ -184,27 +239,30 @@ function getActiveProfileId(gameKey: string): string | undefined {
   return typeof id === 'string' ? id : undefined
 }
 
+/**
+ * Whether the window still belongs to the session it was armed for: no launch
+ * since, and the same profile active. Either one starts a new session, whose
+ * companions are not this close's to take.
+ *
+ * The watched names are deliberately not compared any more. A path or
+ * secondary changed inside the window does not undo the exit that armed it;
+ * the final read checks the new names for presence instead, so a game that is
+ * running under one of them still stops the close (#874, decision 8).
+ */
 function isSameArming(gameKey: string, armed: ArmedSnapshot): boolean {
   return (
     // Counts every launch since arming, including one that registered AND
     // unregistered inside our own tasklist read, which no "is a launch active"
     // sample can see (CodeRabbit on #826).
     getLaunchGeneration(gameKey) === armed.launchGeneration &&
-    getActiveProfileId(gameKey) === armed.profileId &&
-    sameExeNames(getArmedGameExeNames(gameKey), armed.exeNames)
+    getActiveProfileId(gameKey) === armed.profileId
   )
-}
-
-// Order-independent, because the identity that matters is WHICH processes are
-// watched, not how the profile happens to list them.
-function sameExeNames(a: Set<string>, b: Set<string>): boolean {
-  return a.size === b.size && [...a].every((name) => b.has(name))
 }
 
 // The session is over only when EVERY watched process is gone. Any survivor
 // means the game is still up under one of its names, which is exactly the
 // launcher-stub case this set exists for.
-function isAnyRunning(exeNames: Set<string>, processNames: Set<string>): boolean {
+function isAnyRunning(exeNames: ReadonlySet<string>, processNames: Set<string>): boolean {
   return [...exeNames].some((exeName) => processNames.has(exeName))
 }
 
@@ -233,10 +291,18 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
     return
   }
 
-  const { exeNames } = armed
-
   invalidateProcessNameCache()
   const { processNames, succeeded } = await readRunningProcessNames()
+  // After the read, so a name configured while it was in flight is looked for
+  // too, and with any evidence a scan recorded during it, whose names a
+  // restore below would otherwise overwrite (CodeRabbit on #1133). Also what
+  // the evidence is restored with, so a session that turns out not to be over
+  // keeps every name it watched.
+  const exeNames = getWatchedExeNames(gameKey, [
+    ...armed.exeNames,
+    ...(gamesSeenRunning.get(gameKey)?.exeNames ?? [])
+  ])
+  const evidence: GameSessionEvidence = { since: armed.seenRunningSince, exeNames }
 
   // "We could not look" is not "it is gone". Skip this close rather than act on
   // a read that told us nothing.
@@ -253,15 +319,22 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
     // putting it back would resurrect the previous session's evidence for a
     // later scan to arm on (CodeRabbit on #826).
     if (isSameArming(gameKey, armed)) {
-      gamesSeenRunning.set(gameKey, armed.seenRunningSince)
+      gamesSeenRunning.set(gameKey, evidence)
     }
     return
   }
 
   // Any one of them still up means the session is not over: a relaunch, or a
   // restart we never saw stop in a scan. Not an exit.
+  //
+  // The evidence goes back only if nothing superseded the session during the
+  // read, for the same reason as the failed read above: a launch registered in
+  // it cleared the marker on purpose, and restoring it would hand the new
+  // launch the old session's clock, so MIN_SESSION_MS would already be met.
   if (isAnyRunning(exeNames, processNames)) {
-    gamesSeenRunning.set(gameKey, armed.seenRunningSince)
+    if (isSameArming(gameKey, armed)) {
+      gamesSeenRunning.set(gameKey, evidence)
+    }
     return
   }
 
@@ -283,7 +356,7 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
 
   // Failures propagate to the scheduler's catch, which is the single place
   // auto-close reports a problem. Handling it twice would log it twice.
-  await killLaunchedApps(gameKey)
+  await killLaunchedApps(gameKey, { companionTargets: armed.companionTargets })
 }
 
 /**
@@ -336,7 +409,8 @@ export const observeProcessScan: ProcessScanObserver = ({
       return
     }
 
-    const exeNames = getArmedGameExeNames(gameKey)
+    const seen = gamesSeenRunning.get(gameKey)
+    const exeNames = getWatchedExeNames(gameKey, getSessionExeNames(gameKey))
     if (exeNames.size === 0) {
       return
     }
@@ -344,10 +418,9 @@ export const observeProcessScan: ProcessScanObserver = ({
     if (isAnyRunning(exeNames, processNames)) {
       // First read of a streak starts its clock; later ones leave it alone, so
       // the value is how long the game has been up rather than how long ago the
-      // last scan was.
-      if (!gamesSeenRunning.has(gameKey)) {
-        gamesSeenRunning.set(gameKey, performance.now())
-      }
+      // last scan was. The names are refreshed on every read, which is how a
+      // name configured mid-session joins the session.
+      gamesSeenRunning.set(gameKey, { since: seen?.since ?? performance.now(), exeNames })
       cancelPendingAutoClose(gameKey)
       return
     }
@@ -357,19 +430,20 @@ export const observeProcessScan: ProcessScanObserver = ({
     // the game gone, gets false and does not push the window out again. A
     // separate `!pendingAutoCloses.has(...)` check would look like the guard
     // doing that work and never once decide anything.
-    const seenRunningSince = gamesSeenRunning.get(gameKey)
-    if (seenRunningSince !== undefined) {
+    if (seen !== undefined) {
       gamesSeenRunning.delete(gameKey)
 
       // Seen, but never for long enough to have been a session: a launcher stub
       // that flickered through a scan or two and handed off to its child. The
       // streak is consumed either way, so this cannot arm later on the strength
       // of it.
-      if (performance.now() - seenRunningSince < MIN_SESSION_MS) {
+      if (performance.now() - seen.since < MIN_SESSION_MS) {
         return
       }
 
-      const armed = captureArming(gameKey, seenRunningSince)
+      // `exeNames`, not `seen.exeNames`: a name configured since the last read
+      // was just checked for and found absent too, so it is part of what ended.
+      const armed = captureArming(gameKey, { since: seen.since, exeNames })
       pendingAutoCloses.set(gameKey, {
         armed,
         deadline: performance.now() + AUTO_CLOSE_GRACE_MS,
@@ -401,18 +475,25 @@ export function describeAutoClose(now = performance.now()) {
 
   return Array.from(gameKeys, (gameKey) => {
     const pending = pendingAutoCloses.get(gameKey)
-    const seenRunningSince = gamesSeenRunning.get(gameKey)
+    const seen = gamesSeenRunning.get(gameKey)
     return {
       gameKey,
       armed: isAutoCloseArmed(gameKey),
       contestedExeName: hasContestedExeName(gameKey),
-      watchedExeNames: Array.from(getArmedGameExeNames(gameKey)),
-      seenRunningForMs: seenRunningSince === undefined ? undefined : now - seenRunningSince,
+      // What the observer looks for, the session's names included (#874).
+      watchedExeNames: Array.from(getWatchedExeNames(gameKey, getSessionExeNames(gameKey))),
+      seenRunningForMs: seen === undefined ? undefined : now - seen.since,
       pendingClose: pending && {
         firesInMs: Math.max(0, pending.deadline - now),
         armedProfileId: pending.armed.profileId,
         armedExeNames: Array.from(pending.armed.exeNames),
         armedLaunchGeneration: pending.armed.launchGeneration,
+        // The configured companions the close will look for, resolved when it
+        // armed (#827). Only those found running are closed, along with what
+        // SimLauncher launched for this game, which is read when it fires.
+        armedCloseTargets: Array.from(pending.armed.companionTargets.values(), (target) =>
+          target.scope === 'name' ? target.processName : target.appPath
+        ),
         // False means the timer will fire and then do nothing (`isSameArming`).
         stillSameArming: isSameArming(gameKey, pending.armed)
       }

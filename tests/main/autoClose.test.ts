@@ -1,5 +1,5 @@
 import path from 'path'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 // #204 auto-close. Every test drives `observeProcessScan` directly with a raw
 // tasklist result, which is the whole point of the design: the detector never
@@ -14,8 +14,8 @@ const ARMED = { closeAppsOnGameExit: true }
 
 // Game keys with a launch sequence in flight, mirroring activeLaunchControllers.
 const launchingGames = new Set<string>()
-// The real set lives in state.ts so registerActiveLaunch can clear it.
-const seenRunning = new Map<string, number>()
+// The real map lives in state.ts so registerActiveLaunch can clear it.
+const seenRunning = new Map<string, { since: number; exeNames: ReadonlySet<string> }>()
 const launchGenerations = new Map<string, number>()
 // perf_hooks is NOT driven by vitest fake timers, so the monotonic clock is
 // mocked and advanced through one helper alongside the timers. Two clocks moved
@@ -73,8 +73,20 @@ async function loadAutoCloseModule(opts?: {
   vi.doMock('../../src/main/processes/tasklist', () => tasklistMock)
   vi.doMock('../../src/main/processes/tasklist.ts', () => tasklistMock)
 
+  // Resolves from the profile as it is when called, like the real resolver, so
+  // a test can tell a resolution taken at arming from one taken at the kill.
+  // Fixtures list a profile's companions as `companions`, one image name each.
   const killMock = {
     killLaunchedApps: killLaunchedAppsMock,
+    getProfileCompanionTargets: vi.fn((gameKey: string) => {
+      const profile = (opts?.profiles ?? {})[gameKey] as { companions?: string[] } | undefined
+      return new Map(
+        (profile?.companions ?? []).map((name) => [
+          `name:${name}`,
+          { processName: name, appPath: name, scope: 'name', gameKeys: [gameKey] }
+        ])
+      )
+    }),
     killProfileApps: vi.fn(),
     getClosableLaunchedAppGameKeys: vi.fn(() => new Set<string>()),
     pruneUnclosedProcesses: vi.fn()
@@ -200,7 +212,7 @@ test('an armed game closes its companions once the grace window elapses (#204)',
   expect(killLaunchedAppsMock).not.toHaveBeenCalled()
 
   await advance(1)
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac')
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
   // The confirming read must not be served from the 500ms cache, or the check
   // adjacent to the kill is not actually fresh.
   expect(invalidateProcessNameCacheMock).toHaveBeenCalled()
@@ -295,7 +307,7 @@ test('a close aborted by a failed read can still arm again afterwards (#204)', a
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac')
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
 })
 
 // The permission check has to be as adjacent to the kill as the presence check
@@ -319,15 +331,36 @@ test('disarming while the final read is in flight aborts the close (#204)', asyn
   expect(killLaunchedAppsMock).not.toHaveBeenCalled()
 })
 
-test('repointing the game path while the final read is in flight aborts the close (#204)', async () => {
+// A path changed inside the window used to cancel the close outright. Since
+// decision 8 (#874) the final read looks for the new name as well as the
+// session's, so a game running under it still stops the close, and a change
+// that finds nothing running does not undo the exit that armed it.
+test('repointing the game path during the final read to an exe that is running aborts the close (#874)', async () => {
   const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
   const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
     profiles: AC_PROFILES,
     gamePaths
   })
   readRunningProcessNamesMock.mockImplementation(async () => {
-    // The window is long enough for a user to edit the profile in it, and the
-    // absence we are about to act on was measured against the OLD exe.
+    gamePaths.ac = 'C:/Games/other.exe'
+    return { processNames: new Set(['other.exe']), succeeded: true }
+  })
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+test('repointing the game path during the final read to an exe that is not running still closes (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  readRunningProcessNamesMock.mockImplementation(async () => {
     gamePaths.ac = 'C:/Games/other.exe'
     return GONE
   })
@@ -337,7 +370,7 @@ test('repointing the game path while the final read is in flight aborts the clos
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
 })
 
 // An in-flight launch looks exactly like an exit: with the game set to start
@@ -603,7 +636,7 @@ test('a stub-launched game arms once a secondary executable is configured (#204)
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac')
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
 })
 
 test('a secondary executable still running keeps the session open (#204)', async () => {
@@ -640,7 +673,7 @@ test('a stub-launched game arms on a bare secondary exe name (#929)', async () =
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac')
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
 })
 
 test('a bare secondary exe name still running keeps the session open (#929)', async () => {
@@ -732,7 +765,7 @@ test('a long session measured across many scans still closes (#204)', async () =
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac')
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
 })
 
 test('a profile with tracking turned off never arms (#204)', async () => {
@@ -833,4 +866,297 @@ test('the window is armed once, not restarted by every scan that still finds it 
   }
 
   expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+})
+
+// #874, decision 8: a session watches the names it started with plus whatever
+// is configured now, and arms only when none of them is running. Measured on
+// 1.3.0: repointing a running game's path armed a close within one scan and
+// closed the companions 15 s later, while the game played on.
+describe('a configuration change while the game runs (#874)', () => {
+  test("repointing a running game's path does not arm a close", async () => {
+    const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles: AC_PROFILES,
+      gamePaths
+    })
+    readRunningProcessNamesMock.mockResolvedValue(RUNNING)
+
+    observeProcessScan(RUNNING)
+    await advance(MIN_SESSION_MS)
+    gamePaths.ac = 'C:/Games/sleeper.exe'
+    observeProcessScan(RUNNING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+    observeProcessScan(RUNNING)
+
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('after a repointed path, the session still closes when the game exits', async () => {
+    const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles: AC_PROFILES,
+      gamePaths
+    })
+    readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+    observeProcessScan(RUNNING)
+    await advance(MIN_SESSION_MS)
+    gamePaths.ac = 'C:/Games/sleeper.exe'
+    observeProcessScan(RUNNING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+
+    observeProcessScan(GONE)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a secondary removed after a launcher stub exits keeps the session open', async () => {
+    const profiles: Record<string, Record<string, unknown>> = {
+      ac: { ...ARMED, trackedProcessPaths: [STUB_SECONDARY] }
+    }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles,
+      gamePaths: AC_GAME_PATHS
+    })
+    readRunningProcessNamesMock.mockResolvedValue(REAL_RUNNING)
+
+    observeProcessScan({ processNames: new Set(['acs.exe', 'acs_real.exe']), succeeded: true })
+    await advance(MIN_SESSION_MS)
+    observeProcessScan(REAL_RUNNING)
+    profiles.ac.trackedProcessPaths = []
+    observeProcessScan(REAL_RUNNING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  // The two ways the active profile changes without a launch: a switch whose
+  // diff is empty (a bare save) and deleting the active profile. Either way
+  // the incoming profile watches other secondaries than the one the game runs
+  // under.
+  test.each([
+    ['an empty-diff switch to a profile with other secondaries', 'race'],
+    ['deleting the active profile', 'default']
+  ])('%s keeps the session open', async (_case, incomingId) => {
+    const profiles: Record<string, Record<string, unknown>> = {
+      ac: { ...ARMED, id: 'practice', trackedProcessPaths: [STUB_SECONDARY] }
+    }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles,
+      gamePaths: AC_GAME_PATHS
+    })
+    readRunningProcessNamesMock.mockResolvedValue(REAL_RUNNING)
+
+    observeProcessScan(REAL_RUNNING)
+    await advance(MIN_SESSION_MS)
+    profiles.ac = { ...ARMED, id: incomingId, trackedProcessPaths: ['C:/Games/acs_vr.exe'] }
+    observeProcessScan(REAL_RUNNING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('control: a secondary added mid-session counts at once', async () => {
+    const profiles: Record<string, Record<string, unknown>> = { ac: { ...ARMED } }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles,
+      gamePaths: AC_GAME_PATHS
+    })
+    readRunningProcessNamesMock.mockResolvedValue(REAL_RUNNING)
+
+    observeProcessScan(RUNNING)
+    await advance(MIN_SESSION_MS)
+    profiles.ac.trackedProcessPaths = [STUB_SECONDARY]
+    observeProcessScan({ processNames: new Set(['acs.exe', 'acs_real.exe']), succeeded: true })
+    observeProcessScan(REAL_RUNNING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('control: a save that changes nothing changes nothing', async () => {
+    const profiles: Record<string, Record<string, unknown>> = { ac: { ...ARMED } }
+    const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles,
+      gamePaths
+    })
+    readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+    observeProcessScan(RUNNING)
+    await advance(MIN_SESSION_MS)
+    profiles.ac = { ...profiles.ac }
+    gamePaths.ac = AC_GAME_PATHS.ac
+    observeProcessScan(RUNNING)
+    observeProcessScan(GONE)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  // The final read restores the evidence when the game turns out to be back,
+  // and it has to restore the session's names with it, or a path repointed in
+  // the window leaves a session that can never arm again.
+  test("evidence restored by the final read keeps the session's names", async () => {
+    const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+    const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+      profiles: AC_PROFILES,
+      gamePaths
+    })
+    readRunningProcessNamesMock.mockResolvedValueOnce(RUNNING).mockResolvedValue(GONE)
+
+    observeProcessScan(RUNNING)
+    await advance(MIN_SESSION_MS)
+    observeProcessScan(GONE)
+    gamePaths.ac = 'C:/Games/other.exe'
+    // The final read finds the game back under its old name: not an exit.
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+
+    observeProcessScan(RUNNING)
+    observeProcessScan(GONE)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The restore after a final read that finds the game running used to have no
+// supersession check, unlike the failed-read restore. A launch registered
+// during that read then got the old session's clock back, and its own exit
+// armed a close before MIN_SESSION_MS.
+test("a launch during the final read does not inherit the ended session's clock (#874)", async () => {
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths: AC_GAME_PATHS
+  })
+  readRunningProcessNamesMock.mockImplementationOnce(async () => {
+    startLaunch('ac')
+    return RUNNING
+  })
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+  endLaunch('ac')
+
+  // The new session runs for a moment and exits: too short to be one.
+  observeProcessScan(RUNNING)
+  await advance(1000)
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+test('a game back inside the window under a name only its session knew cancels the close (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  gamePaths.ac = 'C:/Games/other.exe'
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  // Back under the old name for a scan, then gone again before the timer.
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+// A launch that registers and ends between two scans leaves its game's pending
+// close in place, doomed by the generation check. Its names must not seed the
+// next session (CodeRabbit on #1133).
+test('a pending close superseded by a launch lends its names to nothing (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  gamePaths.ac = 'C:/Games/other.exe'
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  startLaunch('ac')
+  endLaunch('ac')
+
+  // acs.exe is no longer this game's exe, and the new session never saw it.
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+// A scan can land while the final read is in flight. If the read then fails,
+// the restore must keep the names that scan recorded, not replace them with
+// the armed names plus whatever is configured by then (CodeRabbit on #1133).
+test('a failed final read keeps names a scan recorded during it (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  const OTHER_RUNNING = { processNames: new Set(['other.exe']), succeeded: true }
+  readRunningProcessNamesMock.mockImplementationOnce(async () => {
+    gamePaths.ac = 'C:/Games/other.exe'
+    observeProcessScan(OTHER_RUNNING)
+    gamePaths.ac = AC_GAME_PATHS.ac
+    return READ_FAILED
+  })
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  // The game runs as other.exe, a name the session recorded during the read.
+  readRunningProcessNamesMock.mockResolvedValue(OTHER_RUNNING)
+  observeProcessScan(OTHER_RUNNING)
+  await advance(AUTO_CLOSE_GRACE_MS * 2)
+  observeProcessScan(OTHER_RUNNING)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+// #827, decision 8: the close acts on the companions resolved when it armed,
+// not on the profile as edited inside the window. The kill side of the seam
+// (the targets are used as given) is covered in processes.test.ts.
+test('the close acts on the companions resolved when it armed (#827)', async () => {
+  const profiles: Record<string, Record<string, unknown>> = {
+    ac: { ...ARMED, companions: ['simhub.exe'] }
+  }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles,
+    gamePaths: AC_GAME_PATHS
+  })
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  // Inside the window: SimHub switched off, CrewChief switched on.
+  profiles.ac.companions = ['crewchief.exe']
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  const [, options] = killLaunchedAppsMock.mock.calls[0] as unknown as [
+    string,
+    { companionTargets: Map<string, unknown> }
+  ]
+  expect([...options.companionTargets.keys()]).toEqual(['name:simhub.exe'])
 })
