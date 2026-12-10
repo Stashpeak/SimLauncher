@@ -133,9 +133,10 @@ export function describeLaunchRefusal(
  * while its own game launches, so only its own game's lock refuses it,
  * launching or settling: the settle window still matters there, because apps
  * just started may not show as running yet. Another game's launch does not
- * (item 4). A running row's switch takes the lock itself, and taking it while
- * another game holds it would hide that launch from every row, so any lock
- * refuses it.
+ * (item 4). A running row is refused by any lock: a switch that starts or
+ * closes apps takes the lock itself, and taking it while another game holds it
+ * would hide that launch from every row. Its delete and its empty-diff switch
+ * take no lock but keep the same rule, one rule per row.
  */
 export function describeProfileChangeRefusal(
   lock: LaunchLockSnapshot,

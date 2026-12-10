@@ -395,11 +395,12 @@ describe('#1130: a running-row switch keeps what was saved while it ran', () => 
 })
 
 // Deleting the active profile makes another one active, so it is a switch, and
-// the editor refuses it under the row switch's own condition: this game
-// launching, another game launching, or main's settle window (#875 decision 9).
-// Before the confirmation, so the user is not asked about something that is
-// going to be refused, and with the sentence the row switch would show.
-describe('#843: the editor refuses a delete while the launch lock is held', () => {
+// the editor refuses it under the row switch's own condition (#875 decision 9):
+// on a row with nothing running, this game launching or settling; another
+// game's lock only on a running row (item 4). Before the confirmation, so the
+// user is not asked about something that is going to be refused, and with the
+// sentence the row switch would show.
+describe('#843: the editor refuses a delete while its own launch lock is held', () => {
   beforeEach(() => render(false))
 
   async function expectDeleteRefused(reason: string | RegExp) {

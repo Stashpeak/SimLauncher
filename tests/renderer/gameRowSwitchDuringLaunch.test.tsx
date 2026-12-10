@@ -682,6 +682,97 @@ describe("another game's launch does not block a row with nothing running (#875)
     expect(lock!.read()).toEqual(before)
   })
 
+  // Break-it on #875: a running row's switch read its plan while the lock was
+  // free, and another game launched in the meantime. Taking the lock then would
+  // end that game's settle window and stamp main's refusal with this game's
+  // key, so the other row would switch as if idle during its own window.
+  test("a running row does not take another game's lock that began while it read the plan", async () => {
+    let settleDiff: ((value: unknown) => void) | undefined
+    getProfileSwitchDiffMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settleDiff = resolve
+        })
+    )
+
+    await mountRow(true)
+    await clickProfile('Race')
+    await settle()
+    expect(getProfileSwitchDiffMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await lock!.run(ANOTHER, async () => ({ success: true, settleRemainingMs: SETTLE_MS }))
+    })
+    const before = lock!.read()
+    // Starts an app and closes none, so without the guard it goes to main.
+    await act(async () => {
+      settleDiff?.(switchPlan({ start: ['Crew Chief'] }))
+    })
+    await settle()
+
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(lock!.read()).toEqual(before)
+    expect(warnings()).toEqual([
+      expect.stringMatching(/^Launch is settling\. Try again in \d+s\.$/)
+    ])
+  })
+
+  test("a running row's empty-diff switch is still refused by another game's launch that began meanwhile", async () => {
+    let settleDiff: ((value: unknown) => void) | undefined
+    getProfileSwitchDiffMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settleDiff = resolve
+        })
+    )
+
+    await mountRow(true)
+    await clickProfile('Race')
+    await settle()
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+    await act(async () => {
+      settleDiff?.(switchPlan())
+    })
+    await settle()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
+  })
+
+  test('a switch keeps the path it took: a bare save stays one if the row starts running', async () => {
+    let settleProfileRead: ((value: unknown) => void) | undefined
+    getProfileRuntimeConfigMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settleProfileRead = resolve
+        })
+    )
+
+    await mountRow()
+    await clickProfile('Race')
+    await settle()
+
+    // The row starts running and another game launches before the read lands.
+    await act(async () => {
+      root!.render(<Harness isRunning={true} />)
+    })
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+    await act(async () => {
+      settleProfileRead?.(PROFILE_SET)
+    })
+    await settle()
+
+    expect(getProfileSwitchDiffMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual([])
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+  })
+
   test("control: a running row stays refused during another game's settle window", async () => {
     await mountRow(true)
     await act(async () => {
