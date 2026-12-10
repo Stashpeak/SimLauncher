@@ -1,9 +1,10 @@
-import { useId, type ReactNode } from 'react'
+import { useEffect, useId, type ReactNode } from 'react'
 
 import { GAMES, type Game } from '../../lib/config'
 import { InfoIcon } from '../icons'
 import { Tooltip } from '../Tooltip'
 import { useGamesSettings } from './GamesContext'
+import { ReadyHintNote, useReadyHints } from './readyHints'
 
 // The file name a typed or browsed path points at, compared case-insensitively.
 // Windows paths come with either separator, and a path pasted from Explorer's
@@ -30,10 +31,26 @@ function GamePathTip({ gameName, tip }: { gameName: string; tip: string }): Reac
   )
 }
 
-function GamePathSetting({ game, isLast }: { game: Game; isLast: boolean }): ReactNode {
+function GamePathSetting({
+  game,
+  isLast,
+  onBackToGames
+}: {
+  game: Game
+  isLast: boolean
+  onBackToGames?: () => void
+}): ReactNode {
   const { gamePaths, gameIcons, onBrowse, onGamePathChange } = useGamesSettings()
   const hintId = useId()
   const path = gamePaths[game.key] || ''
+  const ready = useReadyHints()
+  const readyHint = ready?.hints.games?.key === game.key ? ready.hints.games : undefined
+  // Any edit of the saved path ends the note, and undoing the edit does not
+  // bring it back (#1122).
+  const readyStale = readyHint !== undefined && readyHint.path !== path
+  useEffect(() => {
+    if (readyStale) ready?.clear('games')
+  }, [readyStale, ready])
   const hint =
     game.pathHint && pathFileName(path) === game.pathHint.fileName.toLowerCase()
       ? game.pathHint.text
@@ -101,11 +118,17 @@ function GamePathSetting({ game, isLast }: { game: Game; isLast: boolean }): Rea
           {hint}
         </p>
       )}
+      {readyHint && !readyStale && <ReadyHintNote hint={readyHint} onBackToGames={onBackToGames} />}
     </div>
   )
 }
 
-export function GamesSection(): ReactNode {
+export function GamesSection({
+  onBackToGames
+}: {
+  /** The App's way back to the game list, for the first-save note (#1122). */
+  onBackToGames?: () => void
+} = {}): ReactNode {
   return (
     <>
       {/* This is where people look first for a game's flags. They live on the
@@ -114,7 +137,12 @@ export function GamesSection(): ReactNode {
         Launch arguments for a game are set per profile, in its profile editor.
       </p>
       {GAMES.map((game, index) => (
-        <GamePathSetting key={game.key} game={game} isLast={index === GAMES.length - 1} />
+        <GamePathSetting
+          key={game.key}
+          game={game}
+          isLast={index === GAMES.length - 1}
+          onBackToGames={onBackToGames}
+        />
       ))}
     </>
   )

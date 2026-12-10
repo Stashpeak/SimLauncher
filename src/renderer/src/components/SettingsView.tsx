@@ -11,44 +11,36 @@ import { useSettingsMeta } from './settings/SettingsMetaContext'
 import type { SettingsSectionKey, UpdateInfo } from './settings/types'
 import { useUpdateStatus } from './settings/useUpdateStatus'
 import { useAppDirty } from '../contexts/AppDirtyContext'
+import { useReadyHints } from './settings/readyHints'
 
 // The unsaved-changes bar is rendered at the App level now (#423) so it pins
 // to the viewport bottom regardless of which view is active or whether the
 // scroll container has overflowed. Settings dirty state still flows into
 // AppDirtyContext via the SettingsContext onDirtyChange chain.
 
-export function SettingsView({
-  onClose,
-  updateInfo,
-  targetSection,
-  onTargetConsumed
-}: {
+interface SettingsViewProps {
   onClose: () => void
   updateInfo: UpdateInfo
   targetSection: SettingsSectionKey | null
   onTargetConsumed: () => void
-}): ReactNode {
-  return (
-    <SettingsViewContent
-      onClose={onClose}
-      updateInfo={updateInfo}
-      targetSection={targetSection}
-      onTargetConsumed={onTargetConsumed}
-    />
-  )
+  /**
+   * Settings is the view on screen. It stays mounted while Games shows, so
+   * this is how it knows the user left: the first-save notes end then (#1122).
+   */
+  isActive?: boolean
+}
+
+export function SettingsView(props: SettingsViewProps): ReactNode {
+  return <SettingsViewContent {...props} />
 }
 
 function SettingsViewContent({
   onClose,
   updateInfo,
   targetSection,
-  onTargetConsumed
-}: {
-  onClose: () => void
-  updateInfo: UpdateInfo
-  targetSection: SettingsSectionKey | null
-  onTargetConsumed: () => void
-}) {
+  onTargetConsumed,
+  isActive = true
+}: SettingsViewProps) {
   const { notify, announce } = useNotify()
   const { loading, isDirty, dirtySections, saveSettings } = useSettingsMeta()
   const { registerSaveHandler, registerDiscardHandler } = useAppDirty()
@@ -62,6 +54,14 @@ function SettingsViewContent({
   })
   const updateStatus = useUpdateStatus({ updateInfo, notify, announce })
   const rootRef = useRef<HTMLDivElement>(null)
+  const readyHints = useReadyHints()
+
+  // Leaving Settings by any route ends the first-save notes (#1122). By then
+  // the App has inerted Settings and moved focus to Games, so a note that had
+  // focus takes nothing with it.
+  useEffect(() => {
+    if (!isActive) readyHints?.clear()
+  }, [isActive, readyHints])
 
   const setSectionOpen = useCallback((section: keyof typeof expandedSections, open: boolean) => {
     setExpandedSections((current) => ({ ...current, [section]: open }))
@@ -190,7 +190,7 @@ function SettingsViewContent({
         onOpenChange={(open) => setSectionOpen('games', open)}
         dirty={dirtySections.games}
       >
-        <GamesSection />
+        <GamesSection onBackToGames={onClose} />
       </SettingsSection>
 
       <SettingsSection
@@ -200,7 +200,7 @@ function SettingsViewContent({
         onOpenChange={(open) => setSectionOpen('apps', open)}
         dirty={dirtySections.apps}
       >
-        <AppsSection />
+        <AppsSection onBackToGames={onClose} />
       </SettingsSection>
 
       <div className="flex gap-4 pt-4 px-1">

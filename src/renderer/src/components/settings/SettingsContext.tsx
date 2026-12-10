@@ -14,6 +14,7 @@ import { useConfigIO } from './useConfigIO'
 import { useCustomSlots } from './useCustomSlots'
 import { useSettingsLoad } from './useSettingsLoad'
 import { useSettingsSave } from './useSettingsSave'
+import { ReadyHintsContext, useReadyHintsState } from './readyHints'
 import { useSettingsState } from './useSettingsState'
 
 export function SettingsProvider({
@@ -353,6 +354,7 @@ export function SettingsProvider({
     configImportDialogs
   } = useConfigIO({ notify, onConfigImported })
 
+  const readyHints = useReadyHintsState()
   const { handleSave } = useSettingsSave({
     appPaths,
     appNames,
@@ -387,7 +389,8 @@ export function SettingsProvider({
     appIcons,
     setAppIcons,
     setIconLoadErrors,
-    latestSettingsObjects
+    latestSettingsObjects,
+    onReadyHints: readyHints.set
   })
 
   const utilities = useMemo(() => getUtilities(customSlots), [customSlots])
@@ -538,7 +541,9 @@ export function SettingsProvider({
         <BehaviorContext.Provider value={behaviorValue}>
           <GamesContext.Provider value={gamesValue}>
             <AppsContext.Provider value={appsValue}>
-              {children}
+              <ReadyHintsContext.Provider value={readyHints.value}>
+                {children}
+              </ReadyHintsContext.Provider>
               {customSlotRemoveDialog}
               {configImportDialogs}
             </AppsContext.Provider>

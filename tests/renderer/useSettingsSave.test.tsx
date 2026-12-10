@@ -131,6 +131,7 @@ function buildArgs(overrides: Partial<SaveArgs> = {}): SaveArgs {
     appIcons: {},
     setAppIcons: setAppIconsMock,
     setIconLoadErrors: setIconLoadErrorsMock,
+    onReadyHints: vi.fn(),
     // The synchronous mirror of the latest edited records (useSettingsState):
     // by default nothing was touched after the save started.
     latestSettingsObjects: {
