@@ -395,11 +395,12 @@ describe('#1130: a running-row switch keeps what was saved while it ran', () => 
 })
 
 // Deleting the active profile makes another one active, so it is a switch, and
-// the editor refuses it under the row switch's own condition: this game
-// launching, another game launching, or main's settle window (#875 decision 9).
-// Before the confirmation, so the user is not asked about something that is
-// going to be refused, and with the sentence the row switch would show.
-describe('#843: the editor refuses a delete while the launch lock is held', () => {
+// the editor refuses it under the row switch's own condition (#875 decision 9):
+// on a row with nothing running, this game launching or settling; another
+// game's lock only on a running row (item 4). Before the confirmation, so the
+// user is not asked about something that is going to be refused, and with the
+// sentence the row switch would show.
+describe('#843: the editor refuses a delete while its own launch lock is held', () => {
   beforeEach(() => render(false))
 
   async function expectDeleteRefused(reason: string | RegExp) {
@@ -420,18 +421,35 @@ describe('#843: the editor refuses a delete while the launch lock is held', () =
     await expectDeleteRefused('Assetto Corsa is still launching. Try again when it finishes.')
   })
 
-  test('while another game launches', async () => {
-    void lock!.run('acc', () => new Promise(() => {}))
+  test("during this game's settle window", async () => {
+    await act(async () => {
+      await lock!.run(GAME.key, async () => ({ settleRemainingMs: 8000 }))
+    })
     await settle(2)
-    await expectDeleteRefused('Another game is launching. Try again when it finishes.')
+    await expectDeleteRefused(/Launch is settling\. Try again in \ds\./)
   })
 
-  test("during main's settle window", async () => {
+  // #875 decision 9, item 4: with nothing running, a delete is a bare save
+  // like the row's switch, which main refuses only while this game launches.
+  // Another game's launch used to refuse it here.
+  test('not while another game launches: the confirmation opens', async () => {
+    void lock!.run('acc', () => new Promise(() => {}))
+    await settle(2)
+    await click(gear())
+    await click(container.querySelector('button[aria-label="Delete profile"]'))
+    expect(deleteDialog()).toBeTruthy()
+    expect(toasts()).toEqual([])
+  })
+
+  test("not during another game's settle window: the confirmation opens", async () => {
     await act(async () => {
       await lock!.run('acc', async () => ({ settleRemainingMs: 8000 }))
     })
     await settle(2)
-    await expectDeleteRefused(/Launch is settling\. Try again in \ds\./)
+    await click(gear())
+    await click(container.querySelector('button[aria-label="Delete profile"]'))
+    expect(deleteDialog()).toBeTruthy()
+    expect(toasts()).toEqual([])
   })
 
   test('control: with the lock idle the confirmation opens', async () => {
@@ -543,5 +561,39 @@ describe('a switch to a profile deleted after the menu was drawn', () => {
 
     expect(toasts()).toEqual([{ message: 'Wet no longer exists.', type: 'warn' }])
     expect(summary()).toEqual({ active: 'default', profiles: ['default:Default', 'race:Race'] })
+  })
+})
+
+// The running row keeps the whole lock: its switch takes the lock itself
+// (#875 decision 9, item 4 covers only a row with nothing running).
+describe('#843: on a running row another game still refuses a delete', () => {
+  beforeEach(() => render(true))
+
+  test('while another game launches', async () => {
+    void lock!.run('acc', () => new Promise(() => {}))
+    await settle(2)
+    await click(gear())
+    await click(container.querySelector('button[aria-label="Delete profile"]'))
+
+    expect(deleteDialog()).toBeUndefined()
+    expect(summary().profiles).toEqual(['default:Default', 'race:Race', 'wet:Wet'])
+    expect(toasts().find(({ type }) => type === 'warn')?.message).toBe(
+      'Default was not deleted. Another game is launching. Try again when it finishes.'
+    )
+  })
+
+  test("during another game's settle window", async () => {
+    await act(async () => {
+      await lock!.run('acc', async () => ({ settleRemainingMs: 8000 }))
+    })
+    await settle(2)
+    await click(gear())
+    await click(container.querySelector('button[aria-label="Delete profile"]'))
+
+    expect(deleteDialog()).toBeUndefined()
+    expect(summary().profiles).toEqual(['default:Default', 'race:Race', 'wet:Wet'])
+    expect(toasts().find(({ type }) => type === 'warn')?.message).toMatch(
+      /^Default was not deleted\. Launch is settling\. Try again in \ds\.$/
+    )
   })
 })

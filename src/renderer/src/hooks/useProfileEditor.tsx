@@ -66,10 +66,12 @@ export interface ProfileEditorProps {
   // Runs the editor's launch under the row's launch lock, which holds it for
   // main's settle window afterwards (#875). Without one the launch just runs.
   runLaunch?: (launch: () => Promise<LaunchReply>) => Promise<LaunchReply>
-  // What the row's profile switch would be told right now, or null when the
-  // launch lock is free (#875). Asked before a delete, which makes another
-  // profile active and so is a switch too (#843). Without one nothing is
-  // refused here, and main still refuses a delete while this game launches.
+  // What the row's profile switch would be told right now, or null when it may
+  // go ahead: the launch lock is free, or the row has nothing running and the
+  // lock is another game's (#875 decision 9, item 4). Asked before a delete,
+  // which makes another profile active and so is a switch too (#843). Without
+  // one nothing is refused here, and main still refuses a delete while this
+  // game launches.
   getLaunchRefusal?: () => string | null
 }
 

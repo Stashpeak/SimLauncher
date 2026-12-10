@@ -24,8 +24,7 @@ import { usePendingNewProfile } from '../../hooks/usePendingNewProfile'
 import { useProfileMenu } from '../../hooks/useProfileMenu'
 import { useEditorHandOff } from '../../hooks/useEditorHandOff'
 import {
-  describeLaunchRefusal,
-  toRowLaunchState,
+  describeProfileChangeRefusal,
   type LaunchLockHandle,
   type RowLaunchState
 } from '../../hooks/useLaunchBlock'
@@ -90,7 +89,9 @@ export function GameRow({
   gameIconUrl?: string
   isDimmed: boolean
   // The launch lock as this row renders it. Global: any game's launch, or main's
-  // settle window after it, blocks every row (#875).
+  // settle window after it, blocks every row's launch, and every profile change
+  // except on a row with nothing running, which only its own game's blocks
+  // (#875 decision 9, item 4).
   launchState: RowLaunchState
   // Every launch this row starts goes through `launchLock.run`, which takes the
   // lock before the IPC call and holds it for main's settle window after it.
@@ -165,10 +166,11 @@ export function GameRow({
   // a delete, because deleting the active profile makes another one active and
   // is a switch too (#843). One helper, so the two cannot drift apart. Read from
   // the lock as it is now rather than from the rendered prop, so it is right
-  // whenever it is asked.
+  // whenever it is asked. With nothing running, only this game's own lock
+  // refuses (#875 decision 9, item 4).
   const getLaunchRefusal = useCallback(
-    () => describeLaunchRefusal(toRowLaunchState(launchLock.read(), game.key), game.name),
-    [launchLock, game.key, game.name]
+    () => describeProfileChangeRefusal(launchLock.read(), game.key, game.name, isRunning),
+    [launchLock, game.key, game.name, isRunning]
   )
 
   // The open editor's question about its unsaved edits, registered by the
@@ -213,13 +215,15 @@ export function GameRow({
     // holds one controller per GAME, the abort took down the entire in-flight
     // sequence rather than the leaving entry, and the game never started. Main
     // now refuses that commit instead, but only while THIS game launches; the
-    // lock here also covers another game's launch and main's settle window
-    // (#875 decision 9).
+    // lock here also covers this game's settle window, when apps just started
+    // may not show as running yet (#875 decision 9). On a row with nothing
+    // running that is all it covers: another game's launch does not stop a
+    // bare save (item 4).
     //
-    // Main refuses the other path too: `switch-profile-apps` bails on
-    // `isAnyLaunchActive() || hasOtherActiveLaunchControllers()`. Only the
-    // empty-diff fall-through was more permissive than the path beside it, so
-    // this makes the two agree rather than inventing a rule.
+    // A running row is refused by any lock. Main refuses its other path too:
+    // `switch-profile-apps` bails on `isAnyLaunchActive() ||
+    // hasOtherActiveLaunchControllers()`, and the empty-diff fall-through keeps
+    // the same rule as the path beside it.
     //
     // The lock covers the whole dangerous span by construction: the abort only
     // reaches controllers still in the registry, every one is unregistered in a
@@ -232,8 +236,8 @@ export function GameRow({
     // which reads the lock as it is then. Refusing early is still worth it,
     // because it spares an IPC round-trip and, on a running row, avoids raising
     // a switch confirmation for something that is going to be refused anyway.
-    // The toast says which of the three it is: this game launching, another
-    // game, or main's settle window with the seconds left (#875).
+    // The toast says which it is: this game launching, another game (only on
+    // a running row), or main's settle window with the seconds left (#875).
     const refusal = getLaunchRefusal()
     if (refusal) {
       notify(refusal, 'warn')
@@ -355,6 +359,16 @@ export function GameRow({
         }
 
         if (actionEntryIds !== null) {
+          // Taking the lock would end another game's launch or settle window
+          // that began while the plan was read, and main refuses this switch
+          // then anyway. Its refusal would then stamp that window with this
+          // game's key, and the other game's row, which may not show its
+          // just-started apps yet, would switch as if idle (break-it on #875).
+          const busy = getLaunchRefusal()
+          if (busy) {
+            notify(busy, 'warn')
+            return
+          }
           const entryIds = actionEntryIds
           const switching = launchLock.run(game.key, () =>
             switchProfileApps(game.key, currentProfile.id, nextProfile.id, entryIds)
@@ -404,7 +418,10 @@ export function GameRow({
       // guard never runs. A launch starting during either await would otherwise
       // arrive here unopposed. Main refuses the commit while this game launches
       // (#843), but not during another game's launch or the settle window, which
-      // this check covers.
+      // this check covers for a running row. A bare save from a row with nothing
+      // running is refused only by this game's own lock (#875 decision 9, item
+      // 4), and `isRunning` is the path this switch took, not the row as it is
+      // now: a bare save stays one if the row starts running meanwhile.
       //
       // Bailing here can leave a switch half applied, when `switchProfileApps`
       // succeeded and a launch began during the refresh that follows it. That
@@ -418,7 +435,7 @@ export function GameRow({
       const lateRefusal =
         lockNow.runId === ownLaunchRunId
           ? null
-          : describeLaunchRefusal(toRowLaunchState(lockNow, game.key), game.name)
+          : describeProfileChangeRefusal(lockNow, game.key, game.name, isRunning)
       if (lateRefusal) {
         notify(lateRefusal, 'warn')
         return

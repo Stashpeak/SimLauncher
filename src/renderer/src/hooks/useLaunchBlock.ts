@@ -125,6 +125,31 @@ export function describeLaunchRefusal(
   return null
 }
 
+/**
+ * Why a profile switch, or a delete of the active profile, on a row is refused
+ * right now; null when it may go ahead (#875 decision 9).
+ *
+ * A row with nothing running commits a bare save, which main refuses only
+ * while its own game launches, so only its own game's lock refuses it,
+ * launching or settling: the settle window still matters there, because apps
+ * just started may not show as running yet. Another game's launch does not
+ * (item 4). A running row is refused by any lock: a switch that starts or
+ * closes apps takes the lock itself, and taking it while another game holds it
+ * would hide that launch from every row. Its delete and its empty-diff switch
+ * take no lock but keep the same rule, one rule per row.
+ */
+export function describeProfileChangeRefusal(
+  lock: LaunchLockSnapshot,
+  gameKey: string,
+  gameName: string,
+  rowIsRunning: boolean,
+  now = Date.now()
+): string | null {
+  const state = toRowLaunchState(lock, gameKey)
+  if (!rowIsRunning && !state.isOwnGame) return null
+  return describeLaunchRefusal(state, gameName, now)
+}
+
 export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBlockResult {
   const [lock, setLockState] = useState<LaunchLockSnapshot>(IDLE_LOCK)
   // The synchronous copy `read` serves, written together with the state. It is
