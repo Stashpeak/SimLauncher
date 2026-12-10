@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { getBundledIconErrorKey, MAX_CUSTOM_SLOTS } from '../../lib/config'
 import { useAppsSettings } from './AppsContext'
+import { ReadyHintNote, useReadyHints } from './readyHints'
 import { ChevronDownIcon } from '../icons'
 import { Tooltip } from '../Tooltip'
 
@@ -27,7 +28,12 @@ function getCustomSlotNumber(key: string) {
 // while blocked instead of a toast the dropped onClick (#830) never fires.
 const CUSTOM_SLOT_REMOVE_BLOCKED_REASON = 'At least one custom app slot is required'
 
-export function AppsSection(): ReactNode {
+export function AppsSection({
+  onBackToGames
+}: {
+  /** The App's way back to the game list, for the first-save note (#1122). */
+  onBackToGames?: () => void
+} = {}): ReactNode {
   const {
     utilities,
     appPaths,
@@ -45,6 +51,15 @@ export function AppsSection(): ReactNode {
     onAddCustomSlot,
     onRemoveCustomSlot
   } = useAppsSettings()
+  // The note under the first app a save gave a path; any edit of that path
+  // ends it, and undoing the edit does not bring it back (#1122). A first game
+  // in the same save has its own note, which takes focus instead.
+  const ready = useReadyHints()
+  const readyHint = ready?.hints.apps
+  const readyStale = readyHint !== undefined && (appPaths[readyHint.key] || '') !== readyHint.path
+  useEffect(() => {
+    if (readyStale) ready?.clear('apps')
+  }, [readyStale, ready])
 
   const [showArgsMap, setShowArgsMap] = useState<Record<string, boolean>>({})
 
@@ -239,6 +254,14 @@ export function AppsSection(): ReactNode {
               placeholder="Optional command line arguments"
               className="glass-recessed rounded-lg px-3 py-2 font-mono text-xs text-(--text-secondary) outline-none placeholder:text-(--text-subtle) focus-visible:ring-2 focus-visible:ring-(--accent) focus:text-(--text-primary)"
               aria-label={`${appNames[utility.key] || utility.name} command line arguments`}
+            />
+          )}
+
+          {readyHint?.key === utility.key && !readyStale && (
+            <ReadyHintNote
+              hint={readyHint}
+              takesFocus={!ready?.hints.games}
+              onBackToGames={onBackToGames}
             />
           )}
         </div>

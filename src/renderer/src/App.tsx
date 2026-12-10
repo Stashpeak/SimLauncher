@@ -497,6 +497,7 @@ function AppContent() {
                 updateInfo={updateInfo}
                 targetSection={settingsTarget}
                 onTargetConsumed={handleTargetConsumed}
+                isActive={view === 'settings'}
               />
             </div>
           </div>

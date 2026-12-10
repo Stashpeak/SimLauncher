@@ -1,8 +1,10 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { saveProfiles, saveSettings as persistSettings } from '../../lib/store'
 import { GAMES, getUtilities, type Profiles } from '../../lib/config'
+import { getToastDuration } from '../../lib/profileSwitchMessages'
 import type { ThemeMode } from '../../lib/theme'
 import { refreshAppIcons } from './appIcons'
+import { describeFirstReady, describeReadySentence, type ReadyHints } from './readyHints'
 import {
   getSettingsObjectChangesDuringSave,
   type SettingsObjectRecords,
@@ -147,6 +149,8 @@ interface UseSettingsSaveArgs {
   setAppIcons: Dispatch<SetStateAction<Record<string, string>>>
   setIconLoadErrors: Dispatch<SetStateAction<Set<string>>>
   latestSettingsObjects: MutableRefObject<SettingsObjectRecords>
+  /** The notes this save leaves under the rows it set up first (#1122). */
+  onReadyHints: (hints: ReadyHints) => void
 }
 
 export function useSettingsSave({
@@ -183,7 +187,8 @@ export function useSettingsSave({
   appIcons,
   setAppIcons,
   setIconLoadErrors,
-  latestSettingsObjects
+  latestSettingsObjects,
+  onReadyHints
 }: UseSettingsSaveArgs): { handleSave: () => Promise<boolean> } {
   const handleSave = useCallback(async (): Promise<boolean> => {
     try {
@@ -269,11 +274,28 @@ export function useSettingsSave({
 
       setLaunchDelayMs(persistedSettings.launchDelayMs)
 
+      // The save that takes games, or companion apps, from none to some names
+      // them, in this one toast, and leaves a note under the row (#1122). Read
+      // from the baseline as stored and from what main saved, so a path it
+      // refused counts for nothing. Every other save is unchanged, and this
+      // one ends any note an earlier save left.
+      const baseline = getBaseline()
+      // No baseline means nothing was loaded to compare with, so nothing is
+      // called first.
+      const ready = baseline
+        ? describeFirstReady(baseline, { ...persistedSettings, customSlots })
+        : { hints: {}, names: [] }
+      const readySentence = describeReadySentence(ready.names)
       if (saveResult.dropped.length > 0) {
-        notify(buildDroppedEntriesWarning(saveResult.dropped, appNames, customSlots), 'warn')
+        const warning = buildDroppedEntriesWarning(saveResult.dropped, appNames, customSlots)
+        notify(readySentence ? `${warning}. ${readySentence}` : warning, 'warn')
+      } else if (readySentence) {
+        const message = `Settings saved. ${readySentence}`
+        notify(message, 'success', getToastDuration(message, 'success'))
       } else {
         notify('Settings saved!', 'success', 2500)
       }
+      onReadyHints(ready.hints)
 
       // The new dirty baseline uses the PERSISTED settings, not the renderer's
       // pre-save copy: the baseline must reflect what is actually on disk, so
@@ -359,7 +381,8 @@ export function useSettingsSave({
     appIcons,
     setAppIcons,
     setIconLoadErrors,
-    latestSettingsObjects
+    latestSettingsObjects,
+    onReadyHints
   ])
 
   return { handleSave }
