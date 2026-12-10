@@ -5058,6 +5058,54 @@ test('a target that became a configured game exe since arming is not closed (#82
   expect(taskkillArgs()).not.toContainEqual(SIMHUB_PID_KILL)
 })
 
+// The rest of the resolver's never-a-target rules (#932): a secondary of any
+// profile, by path or by name (the review bot on #1133).
+test.each([
+  ['a path target', SIMHUB_ONLY, 'C:/Tools/SimHub.exe', SIMHUB_PID_KILL],
+  ['a curated name target', GARAGE61_ONLY, 'Garage61 telemetry agent.exe', GARAGE61_IMAGE_KILL]
+])(
+  '%s that became a secondary since arming is not closed (#827)',
+  async (_case, armedProfiles, secondary, kill) => {
+    const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+      profiles: armedProfiles,
+      appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+    })
+    const armedTargets = getProfileCompanionTargets('ac')
+
+    storeData.profiles = {
+      ...armedProfiles,
+      acc: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: [secondary] }]
+      }
+    }
+    runBothCompanions()
+
+    await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+    expect(taskkillArgs()).not.toContainEqual(kill)
+  }
+)
+
+// The resolver drops a utility path whose file is gone, and a snapshot must
+// too: a path that is no longer a file falls back to `taskkill /IM`, which
+// reaches every same-named process (CodeRabbit on #1133).
+test('a path target whose file is gone by the close is not closed by name (#827)', async () => {
+  const { killLaunchedApps, getProfileCompanionTargets } = await loadProcessModulesWithStore({
+    profiles: SIMHUB_ONLY,
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  markExistingPath('C:/Tools/SimHub.exe')
+  const armedTargets = getProfileCompanionTargets('ac')
+
+  existingPaths.clear()
+  processNames.add('simhub.exe')
+
+  await killLaunchedApps('ac', { companionTargets: armedTargets })
+
+  expect(taskkillArgs()).not.toContainEqual(['/IM', 'simhub.exe', '/T', '/F'])
+})
+
 test('control: a close without targets resolves the profile as it is now (#827)', async () => {
   const { killLaunchedApps } = await loadProcessModulesWithStore({
     profiles: SIMHUB_ONLY,

@@ -799,16 +799,20 @@ async function requestGracefulCloseForTargets(
 }
 
 /**
- * A copy of targets resolved earlier, without any that has since become a
- * configured game exe or a secondary.
+ * A copy of targets resolved earlier, without any the resolver would rule out
+ * now.
  *
- * The resolver never returns those: a secondary is the game, never a target
- * (#932), and neither is a configured game path. A snapshot taken 15 seconds
- * earlier must not get past that rule because another game was set up inside
- * the window. Filters that can only remove a target cannot add an app the
- * session never had, which is what the snapshot is for (#827).
+ * The resolver never returns three things: a secondary, which is the game
+ * (#932), a configured game path, and a path whose file does not exist. A
+ * snapshot taken 15 seconds earlier must not get past those because something
+ * changed inside the window. The last one matters most: `killProcessByImageName`
+ * falls back to `taskkill /IM` for a path that is no longer a file, so a
+ * companion renamed or removed in the window would close every same-named
+ * process on the machine (CodeRabbit on #1133). Filters that can only remove a
+ * target cannot add an app the session never had, which is what the snapshot
+ * is for (#827).
  */
-function withoutConfiguredGameExes(
+function withoutRuledOutTargets(
   targets: ReadonlyMap<string, CompanionTarget>
 ): Map<string, CompanionTarget> {
   const gameExePaths = getConfiguredGameExePaths()
@@ -817,7 +821,8 @@ function withoutConfiguredGameExes(
     Array.from(targets).filter(([, target]) =>
       target.scope === 'name'
         ? !isConfiguredSecondary(target.processName)
-        : !isConfiguredSecondary(target.appPath) &&
+        : isValidExePath(target.appPath) &&
+          !isConfiguredSecondary(target.appPath) &&
           !gameExePaths.has(normalizePathForComparison(target.appPath))
     )
   )
@@ -829,8 +834,8 @@ export interface KillLaunchedAppsOptions {
    * passes the targets it resolved when it armed: a profile edited inside its
    * window must neither add an app the session never had nor spare one it had
    * (#827, decision 8). Copied before use, because the close deletes the
-   * targets a tracked child already covers, and anything that has become a
-   * game exe since is dropped (`withoutConfiguredGameExes`).
+   * targets a tracked child already covers, and anything the resolver would
+   * rule out now is dropped (`withoutRuledOutTargets`).
    *
    * Only the configured companions. What SimLauncher launched itself for this
    * game is still read from `runningProcesses`, which a profile edit does not
@@ -900,7 +905,7 @@ async function closeLaunchedApps(
   const { processNames } = await readRunningProcessNames()
   const isGameProcess = createLaunchedGameGuard()
   const companionTargets = options.companionTargets
-    ? withoutConfiguredGameExes(options.companionTargets)
+    ? withoutRuledOutTargets(options.companionTargets)
     : getProfileCompanionTargets(gameKey)
   // Thunks, not promises. A `killProcessTree(...)` expression starts the kill
   // the moment it is evaluated, so building the list eagerly would force-kill

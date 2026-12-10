@@ -177,9 +177,19 @@ function getWatchedExeNames(gameKey: string, sessionNames?: Iterable<string>): S
  * evidence. Without the second, a game that comes back inside the window under
  * a name only the session knew (a path repointed mid-session) would not cancel
  * the close the way one under its configured name does.
+ *
+ * A pending close lends its names only while it still belongs to the session
+ * it was armed for. A launch that registers and ends between two scans leaves
+ * the timer in place, doomed by the generation check, and its old names must
+ * not seed the new session (CodeRabbit on #1133).
  */
 function getSessionExeNames(gameKey: string): ReadonlySet<string> | undefined {
-  return gamesSeenRunning.get(gameKey)?.exeNames ?? pendingAutoCloses.get(gameKey)?.armed.exeNames
+  const evidence = gamesSeenRunning.get(gameKey)
+  if (evidence) {
+    return evidence.exeNames
+  }
+  const pending = pendingAutoCloses.get(gameKey)
+  return pending && isSameArming(gameKey, pending.armed) ? pending.armed.exeNames : undefined
 }
 
 /**
@@ -284,9 +294,14 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
   invalidateProcessNameCache()
   const { processNames, succeeded } = await readRunningProcessNames()
   // After the read, so a name configured while it was in flight is looked for
-  // too. Also what the evidence is restored with below, so a session that turns
-  // out not to be over keeps every name it watched.
-  const exeNames = getWatchedExeNames(gameKey, armed.exeNames)
+  // too, and with any evidence a scan recorded during it, whose names a
+  // restore below would otherwise overwrite (CodeRabbit on #1133). Also what
+  // the evidence is restored with, so a session that turns out not to be over
+  // keeps every name it watched.
+  const exeNames = getWatchedExeNames(gameKey, [
+    ...armed.exeNames,
+    ...(gamesSeenRunning.get(gameKey)?.exeNames ?? [])
+  ])
   const evidence: GameSessionEvidence = { since: armed.seenRunningSince, exeNames }
 
   // "We could not look" is not "it is gone". Skip this close rather than act on

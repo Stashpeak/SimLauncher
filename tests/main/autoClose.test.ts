@@ -1074,6 +1074,65 @@ test('a game back inside the window under a name only its session knew cancels t
   expect(killLaunchedAppsMock).not.toHaveBeenCalled()
 })
 
+// A launch that registers and ends between two scans leaves its game's pending
+// close in place, doomed by the generation check. Its names must not seed the
+// next session (CodeRabbit on #1133).
+test('a pending close superseded by a launch lends its names to nothing (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  readRunningProcessNamesMock.mockResolvedValue(GONE)
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  gamePaths.ac = 'C:/Games/other.exe'
+  observeProcessScan(RUNNING)
+  observeProcessScan(GONE)
+  startLaunch('ac')
+  endLaunch('ac')
+
+  // acs.exe is no longer this game's exe, and the new session never saw it.
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
+// A scan can land while the final read is in flight. If the read then fails,
+// the restore must keep the names that scan recorded, not replace them with
+// the armed names plus whatever is configured by then (CodeRabbit on #1133).
+test('a failed final read keeps names a scan recorded during it (#874)', async () => {
+  const gamePaths: Record<string, string> = { ...AC_GAME_PATHS }
+  const { observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await loadAutoCloseModule({
+    profiles: AC_PROFILES,
+    gamePaths
+  })
+  const OTHER_RUNNING = { processNames: new Set(['other.exe']), succeeded: true }
+  readRunningProcessNamesMock.mockImplementationOnce(async () => {
+    gamePaths.ac = 'C:/Games/other.exe'
+    observeProcessScan(OTHER_RUNNING)
+    gamePaths.ac = AC_GAME_PATHS.ac
+    return READ_FAILED
+  })
+
+  observeProcessScan(RUNNING)
+  await advance(MIN_SESSION_MS)
+  observeProcessScan(GONE)
+  await advance(AUTO_CLOSE_GRACE_MS)
+
+  // The game runs as other.exe, a name the session recorded during the read.
+  readRunningProcessNamesMock.mockResolvedValue(OTHER_RUNNING)
+  observeProcessScan(OTHER_RUNNING)
+  await advance(AUTO_CLOSE_GRACE_MS * 2)
+  observeProcessScan(OTHER_RUNNING)
+
+  expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+})
+
 // #827, decision 8: the close acts on the companions resolved when it armed,
 // not on the profile as edited inside the window. The kill side of the seam
 // (the targets are used as given) is covered in processes.test.ts.
