@@ -1,6 +1,6 @@
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { getActiveGameProfile, type Game } from '../../lib/config'
-import { ProfileEditor } from '../ProfileEditor'
+import { ProfileEditor, type UnsavedEditsAction, type UnsavedEditsGuard } from '../ProfileEditor'
 import { useNotify } from '../Notify'
 import {
   getProfileSwitchDiff,
@@ -150,7 +150,28 @@ export function GameRow({
     [launchLock, game.key, game.name]
   )
 
-  const switchToProfile = async (nextProfileId: string, skipRunningConfirm = false) => {
+  // The open editor's question about its unsaved edits, registered by the
+  // editor itself. A switch or a create from the row's menu replaces the
+  // profile on screen, and before #924 the edits went with it unasked.
+  const unsavedEditsGuardRef = useRef<UnsavedEditsGuard | null>(null)
+  const registerUnsavedEditsGuard = useCallback((guard: UnsavedEditsGuard | null) => {
+    unsavedEditsGuardRef.current = guard
+  }, [])
+
+  // True to go ahead. When the editor has something to ask, the menu closes
+  // first and focus goes to its trigger, for the reason given at the switch
+  // confirmation below (Codex P1 on #884).
+  const confirmUnsavedEdits = async (action: UnsavedEditsAction): Promise<boolean> => {
+    const asking = unsavedEditsGuardRef.current?.(action)
+    if (!asking) return true
+    triggerRef.current?.focus({ preventScroll: true })
+    closeProfileMenu(false)
+    return asking
+  }
+
+  // `confirmed`: the user already answered both questions below, and this is
+  // the switch confirmation re-entering with its answer.
+  const switchToProfile = async (nextProfileId: string, confirmed = false) => {
     if (nextProfileId === '__new__') {
       setNewProfileFormOpen(true)
       return
@@ -195,6 +216,18 @@ export function GameRow({
       return
     }
 
+    // After the refusal, so a switch that is refused never asks first (#875,
+    // decision 9): asked the other way round, "Discard & Switch" could drop the
+    // edits for a switch that then did not happen. Discard itself drops
+    // nothing. The edits go when the switch commits and the editor remounts on
+    // the new profile, so Keep Current at the switch confirmation, or any
+    // refusal before the commit, leaves them on screen (#879). Save writes
+    // them now, before the plan below reads the profile being left.
+    if (!confirmed) {
+      const shownName = profileSet.profiles.find((profile) => profile.id === nextProfileId)?.name
+      if (!(await confirmUnsavedEdits({ kind: 'switch', profileName: shownName }))) return
+    }
+
     const latestProfileSet = await getProfileRuntimeConfig()
 
     const currentProfile = getActiveGameProfile(latestProfileSet)
@@ -235,7 +268,7 @@ export function GameRow({
           if (diff.toStartCount > 0) parts.push(`start ${diff.toStartCount} app(s)`)
           const message = `Switch to "${nextProfile.name}" while the game is running? This will ${parts.join(' and ')}.`
 
-          if (!skipRunningConfirm) {
+          if (!confirmed) {
             // Close the menu BEFORE the dialog opens (Codex P1 on #884). The
             // menu lives in a portal inside #root, so the dialog's focus trap
             // covers and inerts it either way; this is about what the user
@@ -415,6 +448,10 @@ export function GameRow({
     if (trimmedName.length === 0) {
       return
     }
+
+    // A new profile becomes the active one, so it replaces an open editor's
+    // profile the way a switch does (#924).
+    if (!(await confirmUnsavedEdits({ kind: 'create' }))) return
 
     await createProfile(trimmedName)
     setNewProfileName('')
@@ -758,6 +795,7 @@ export function GameRow({
                 onLoaded={editorHandOff.loaded}
                 onCreateProfile={() => void createProfile('New Profile', { trackAsPending: true })}
                 onProfileCommitted={keepPendingProfile}
+                onUnsavedEditsGuard={registerUnsavedEditsGuard}
                 onDiscarded={discardPendingProfile}
                 getLaunchRefusal={getLaunchRefusal}
                 onLaunchRequest={(launcher) => {

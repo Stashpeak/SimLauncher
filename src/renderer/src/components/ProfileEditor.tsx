@@ -1,4 +1,4 @@
-import { useEffect, useId, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ProfileBehaviorSection } from './profile-editor/ProfileBehaviorSection'
 import { ProfileEditorActions } from './profile-editor/ProfileEditorActions'
@@ -14,7 +14,27 @@ import { useProfileEditor, type ProfileEditorProps } from '../hooks/useProfileEd
 // AppDirtyContext via reportProfileEditorDirty, and the app-level bar reacts
 // to that.
 
-export function ProfileEditor(props: ProfileEditorProps): ReactNode {
+/**
+ * A row action that replaces the profile on screen while the editor stays open:
+ * a switch from the row's menu, or a new profile created there (#924).
+ */
+export type UnsavedEditsAction = { kind: 'switch'; profileName?: string } | { kind: 'create' }
+
+/**
+ * Asks about the editor's unsaved edits before such an action. Null when there
+ * is nothing to ask; otherwise whether to go ahead: true after Save (the edits
+ * are written by then) or Discard, false after Cancel or a refused save.
+ * Discard changes nothing by itself: the edits go when the action replaces the
+ * profile on screen, so a step that stops the action first leaves them (#879).
+ */
+export type UnsavedEditsGuard = (action: UnsavedEditsAction) => Promise<boolean> | null
+
+export function ProfileEditor(
+  props: ProfileEditorProps & {
+    /** Where the row registers to ask before its menu replaces this profile (#924). */
+    onUnsavedEditsGuard?: (guard: UnsavedEditsGuard | null) => void
+  }
+): ReactNode {
   const editor = useProfileEditor(props)
   const {
     reportProfileEditorDirty,
@@ -23,8 +43,35 @@ export function ProfileEditor(props: ProfileEditorProps): ReactNode {
     registerProfileEditorCloseRequestHandler
   } = useAppDirty()
   const scopeId = `${props.gameKey}:${props.activeProfileId}`
-  const { onClose, onDiscarded, onReverted, onLoaded } = props
+  const { onClose, onDiscarded, onReverted, onLoaded, onUnsavedEditsGuard } = props
   const { isDirty, handleSave, handleCloseAttempt } = editor
+  const [unsavedEditsAsk, setUnsavedEditsAsk] = useState<{
+    action: UnsavedEditsAction
+    answer: (proceed: boolean) => void
+  } | null>(null)
+
+  useEffect(() => {
+    if (!onUnsavedEditsGuard) return
+    onUnsavedEditsGuard((action) =>
+      isDirty ? new Promise((answer) => setUnsavedEditsAsk({ action, answer })) : null
+    )
+    return () => onUnsavedEditsGuard(null)
+  }, [isDirty, onUnsavedEditsGuard])
+
+  // An editor that goes away while it asks (a remount from the store) answers
+  // Cancel, so the row's action does not wait on a dialog that is gone.
+  const unsavedEditsAskRef = useRef(unsavedEditsAsk)
+  useEffect(() => {
+    unsavedEditsAskRef.current = unsavedEditsAsk
+  }, [unsavedEditsAsk])
+  useEffect(() => () => unsavedEditsAskRef.current?.answer(false), [])
+  const answerUnsavedEdits = (proceed: boolean) => {
+    unsavedEditsAsk?.answer(proceed)
+    setUnsavedEditsAsk(null)
+  }
+  const switchTarget =
+    unsavedEditsAsk?.action.kind === 'switch' ? unsavedEditsAsk.action.profileName : undefined
+  const isSwitchAsk = unsavedEditsAsk?.action.kind === 'switch'
 
   useEffect(() => {
     if (!editor.loading) onLoaded?.()
@@ -199,6 +246,26 @@ export function ProfileEditor(props: ProfileEditorProps): ReactNode {
           props.onCreateProfile?.()
         }}
         onCancel={() => editor.setShowNewProfileConfirm(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={unsavedEditsAsk !== null}
+        title="Unsaved Changes"
+        message={
+          isSwitchAsk
+            ? `You have unsaved changes in this profile. Save them before switching to ${switchTarget ? `"${switchTarget}"` : 'another profile'}?`
+            : 'You have unsaved changes in this profile. Save or discard them before creating a new profile?'
+        }
+        saveLabel={isSwitchAsk ? 'Save & Switch' : 'Save & Create New'}
+        discardLabel={isSwitchAsk ? 'Discard & Switch' : 'Discard & Create New'}
+        onSave={async () => {
+          const ask = unsavedEditsAsk
+          setUnsavedEditsAsk(null)
+          // A refused save keeps the edits on screen and stops the action.
+          ask?.answer(await editor.handleSaveOnly())
+        }}
+        onDiscard={() => answerUnsavedEdits(true)}
+        onCancel={() => answerUnsavedEdits(false)}
       />
 
       <ConfirmDialog
