@@ -87,7 +87,10 @@ function SettingsViewContent({
       // and scrolled the page back up, and a keyboard user then tabbed through
       // every section above, the 29 game rows included, to reach Utility Apps.
       // A screen reader now hears the section's name instead of "Settings".
-      node?.querySelector<HTMLElement>('button[aria-expanded]')?.focus({ preventScroll: true })
+      // The header is found by its place in SettingsSection's markup, not as
+      // the first disclosure button: a section's content has disclosure
+      // buttons of its own (Utility Apps' Custom Args toggles).
+      node?.querySelector<HTMLElement>(':scope > h2 > button')?.focus({ preventScroll: true })
       // Clear the target only AFTER it's handled, so re-requesting the SAME
       // section (e.g. onboarding while Settings is already open) is a real state
       // change that re-fires this effect. Clearing earlier would also cancel

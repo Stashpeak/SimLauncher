@@ -49,8 +49,15 @@ vi.mock('../../src/renderer/src/components/settings/AboutSection', () => ({
 vi.mock('../../src/renderer/src/components/settings/AppearanceSection', () => ({
   AppearanceSection: () => null
 }))
+// Utility Apps keeps one disclosure control of its own, like the real
+// section's Custom Args toggles, so the focus test has a second
+// aria-expanded button inside the section to tell the header from.
 vi.mock('../../src/renderer/src/components/settings/AppsSection', () => ({
-  AppsSection: () => null
+  AppsSection: () => (
+    <button type="button" aria-expanded="false">
+      Custom Args
+    </button>
+  )
 }))
 vi.mock('../../src/renderer/src/components/settings/BehaviorSection', () => ({
   BehaviorSection: () => null
@@ -175,7 +182,9 @@ describe('Settings deep-link auto-expand (#642 / #583)', () => {
       expect(scrollIntoViewMock.mock.contexts[0]).toBe(
         harness.container.querySelector('[data-section="apps"]')
       )
-      expect(document.activeElement).toBe(sectionButton(harness.container, 'apps'))
+      const header = harness.container.querySelector('[data-section="apps"] > h2 > button')
+      expect(header?.textContent).toContain('Utility Apps')
+      expect(document.activeElement).toBe(header)
     } finally {
       harness.unmount()
     }
