@@ -40,7 +40,7 @@ export function usePendingNewProfile({
   getProfileRuntimeConfig: () => Promise<GameProfileSet>
   saveProfileSet: (nextProfileSet: GameProfileSet) => Promise<SaveProfileReply>
 }): UsePendingNewProfileResult {
-  const { notify } = useNotify()
+  const { notify, announce } = useNotify()
 
   // A ref (not state) so the cleanup reads the latest value synchronously and
   // a deliberate commit can clear it before the close fires.
@@ -146,11 +146,12 @@ export function usePendingNewProfile({
     }
     // A "+" profile is provisional: it is kept only once saved, launched or
     // switched away from (#453). The save bar now says it is unsaved and does
-    // not expire, and leaving asks (#980), which replaces #949's 5 s
-    // instruction. A short confirmation stays: the bar appearing is no
-    // announcement, being a live region inserted with its text already in it.
+    // not expire, and leaving asks (#980), so #949's 5 s instruction toast is
+    // gone; a toast would also sit on the bar's buttons. A screen reader still
+    // hears it: the bar appearing is no announcement, being a live region
+    // inserted with its text already in it.
     if (options?.trackAsPending) {
-      notify(`Added ${newProfile.name}.`, 'success')
+      announce(`Added ${newProfile.name}. You have unsaved changes.`)
     } else {
       notify(`Created profile ${newProfile.name}`, 'success')
     }

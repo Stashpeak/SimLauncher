@@ -5,7 +5,7 @@
  * the app uses for things that persist, so the user was told a profile existed
  * and then lost it without a word (#949). #949 made the toast an instruction;
  * since #980 the save bar and the Unsaved Changes dialog carry that, and the
- * toast only confirms the click.
+ * click is only announced to a screen reader.
  *
  * The editor is a stub: what is under test is what GameRow says when its "+"
  * callback fires, not the editor's own tree.
@@ -16,6 +16,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 const notifyMock = vi.fn()
+const announceMock = vi.fn()
 const saveProfileSetMock = vi.fn()
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
@@ -42,7 +43,7 @@ vi.mock('../../src/renderer/src/lib/store', () => ({
 }))
 
 vi.mock('../../src/renderer/src/components/Notify', () => ({
-  useNotify: () => ({ notify: notifyMock, announce: vi.fn() }),
+  useNotify: () => ({ notify: notifyMock, announce: announceMock }),
   NotifyProvider: ({ children }: { children: React.ReactNode }) => children
 }))
 
@@ -165,18 +166,15 @@ afterEach(async () => {
 })
 
 describe('what the app says when a profile is created (#949)', () => {
-  test('the editor "+" confirms the click without calling the profile created', async () => {
+  test('the editor "+" announces the unsaved profile without calling it created', async () => {
     await renderRow()
     await click('New profile')
 
     // Before #949 this was "Created profile New Profile", a completed fact
     // about a profile that closing the editor then removed. #980 moved what
-    // keeps it to the save bar, which does not expire.
-    expect(notifyMock).toHaveBeenCalledWith('Added New Profile.', 'success')
-    expect(notifyMock).not.toHaveBeenCalledWith(
-      expect.stringContaining('Created profile'),
-      expect.anything()
-    )
+    // keeps it to the save bar, which does not expire, so there is no toast.
+    expect(announceMock).toHaveBeenCalledWith('Added New Profile. You have unsaved changes.')
+    expect(notifyMock).not.toHaveBeenCalled()
   })
 
   // Codex P2 on #972. The editor can close while the create's save is still in
@@ -199,6 +197,7 @@ describe('what the app says when a profile is created (#949)', () => {
     })
 
     expect(notifyMock).not.toHaveBeenCalled()
+    expect(announceMock).not.toHaveBeenCalled()
   })
 
   test('a profile created from the menu form still says it was created', async () => {

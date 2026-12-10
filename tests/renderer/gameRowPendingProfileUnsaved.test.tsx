@@ -37,6 +37,7 @@ const h = vi.hoisted(() => {
     fake,
     SETTINGS,
     notify: vi.fn(),
+    announce: vi.fn(),
     launchProfile: vi.fn(async () => ({ success: true })),
     store: {
       getSettings: () => tick(() => clone(SETTINGS)),
@@ -83,7 +84,7 @@ vi.mock('../../src/renderer/src/lib/electron', () => ({
 }))
 
 vi.mock('../../src/renderer/src/components/Notify', () => ({
-  useNotify: () => ({ notify: h.notify, announce: vi.fn() }),
+  useNotify: () => ({ notify: h.notify, announce: h.announce }),
   NotifyProvider: ({ children }: { children: React.ReactNode }) => children
 }))
 
@@ -265,7 +266,8 @@ describe('a "+" profile counts as unsaved work (#980)', () => {
 
     expect(saveBar()).not.toBeNull()
     expect(dirty?.activeProfileEditorScope).toBe(`ac:${stored().activeProfileId}`)
-    expect(h.notify).toHaveBeenCalledWith('Added New Profile.', 'success')
+    expect(h.announce).toHaveBeenCalledWith('Added New Profile. You have unsaved changes.')
+    expect(h.notify).not.toHaveBeenCalled()
   })
 
   test('closing the editor asks, and Discard removes it and restores the previous profile', async () => {
