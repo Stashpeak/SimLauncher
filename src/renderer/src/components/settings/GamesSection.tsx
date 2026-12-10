@@ -118,9 +118,7 @@ function GamePathSetting({
           {hint}
         </p>
       )}
-      {readyHint && !readyStale && (
-        <ReadyHintNote hint={readyHint} takesFocus onBackToGames={onBackToGames} />
-      )}
+      {readyHint && !readyStale && <ReadyHintNote hint={readyHint} onBackToGames={onBackToGames} />}
     </div>
   )
 }

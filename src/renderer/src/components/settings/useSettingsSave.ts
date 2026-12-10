@@ -1,10 +1,14 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { saveProfiles, saveSettings as persistSettings } from '../../lib/store'
 import { GAMES, getUtilities, type Profiles } from '../../lib/config'
-import { getToastDuration } from '../../lib/profileSwitchMessages'
 import type { ThemeMode } from '../../lib/theme'
 import { refreshAppIcons } from './appIcons'
-import { describeFirstReady, describeReadySentence, type ReadyHints } from './readyHints'
+import {
+  describeFirstReady,
+  describeSaveToast,
+  savedPathsChanged,
+  type ReadyHints
+} from './readyHints'
 import {
   getSettingsObjectChangesDuringSave,
   type SettingsObjectRecords,
@@ -276,26 +280,25 @@ export function useSettingsSave({
 
       // The save that takes games, or companion apps, from none to some names
       // them, in this one toast, and leaves a note under the row (#1122). Read
-      // from the baseline as stored and from what main saved, so a path it
-      // refused counts for nothing. Every other save is unchanged, and this
-      // one ends any note an earlier save left.
+      // from the baseline (what Settings last loaded or saved) and from what
+      // main saved, so a path it refused counts for nothing. Every other save
+      // is unchanged, and one that changes a path ends any note an earlier
+      // save left; a second click on Save, which changes nothing, keeps it.
       const baseline = getBaseline()
       // No baseline means nothing was loaded to compare with, so nothing is
       // called first.
       const ready = baseline
         ? describeFirstReady(baseline, { ...persistedSettings, customSlots })
         : { hints: {}, names: [] }
-      const readySentence = describeReadySentence(ready.names)
-      if (saveResult.dropped.length > 0) {
-        const warning = buildDroppedEntriesWarning(saveResult.dropped, appNames, customSlots)
-        notify(readySentence ? `${warning}. ${readySentence}` : warning, 'warn')
-      } else if (readySentence) {
-        const message = `Settings saved. ${readySentence}`
-        notify(message, 'success', getToastDuration(message, 'success'))
-      } else {
-        notify('Settings saved!', 'success', 2500)
+      const warning =
+        saveResult.dropped.length > 0
+          ? buildDroppedEntriesWarning(saveResult.dropped, appNames, customSlots)
+          : null
+      const toast = describeSaveToast(warning, ready.names)
+      notify(toast.message, toast.type, ...toast.duration)
+      if (ready.names.length > 0 || savedPathsChanged(baseline, persistedSettings)) {
+        onReadyHints(ready.hints)
       }
-      onReadyHints(ready.hints)
 
       // The new dirty baseline uses the PERSISTED settings, not the renderer's
       // pre-save copy: the baseline must reflect what is actually on disk, so

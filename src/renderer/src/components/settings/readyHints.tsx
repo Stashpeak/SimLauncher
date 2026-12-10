@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -10,7 +11,7 @@ import {
 } from 'react'
 import { useAppDirty } from '../../contexts/AppDirtyContext'
 import { GAMES, getUtilities } from '../../lib/config'
-import { joinNames } from '../../lib/profileSwitchMessages'
+import { getToastDuration, joinNames } from '../../lib/profileSwitchMessages'
 
 /**
  * The note a save leaves under the row it set up first (#1122): the first game
@@ -42,15 +43,25 @@ function filledKeys(paths: Record<string, string>, order: string[]): string[] {
   return order.filter((key) => (paths[key] ?? '').trim().length > 0)
 }
 
-// Only a section that had no path before the save and has one in what main
-// saved: a later save is unchanged, and a path main refused counts for nothing.
+// Only a section that had no path at all before the save and has one in what
+// main saved: a later save is unchanged, and a path main refused counts for
+// nothing. "Before" counts every key, not the slots listed after the save:
+// removing an empty custom slot shifts a configured one to a key that list
+// would not have had before (break-it on PR #1144).
 function newlyFilled(
   before: Record<string, string>,
   after: Record<string, string>,
   order: string[]
 ) {
-  return filledKeys(before, order).length > 0 ? [] : filledKeys(after, order)
+  const hadAny = Object.values(before).some((path) => (path ?? '').trim().length > 0)
+  return hadAny ? [] : filledKeys(after, order)
 }
+
+// Custom app names are the user's, so cap them as the refused-entry warning
+// does.
+const MAX_NAME_LENGTH = 40
+const capName = (name: string) =>
+  name.length > MAX_NAME_LENGTH ? `${name.slice(0, MAX_NAME_LENGTH)}…` : name
 
 /** What a save set up first, from the stored paths before it and what main saved. */
 export function describeFirstReady(
@@ -70,7 +81,9 @@ export function describeFirstReady(
   )
   const gameName = (key: string) => GAMES.find((game) => game.key === key)?.name ?? key
   const appName = (key: string) =>
-    after.appNames[key]?.trim() || utilities.find((utility) => utility.key === key)?.name || key
+    capName(
+      after.appNames[key]?.trim() || utilities.find((utility) => utility.key === key)?.name || key
+    )
 
   const hints: ReadyHints = {}
   if (games.length > 0) {
@@ -96,10 +109,45 @@ export function describeFirstReady(
   return { hints, names: [...games.map(gameName), ...apps.map(appName)] }
 }
 
+// The same configured paths, ignoring blank entries.
+function samePaths(a: Record<string, string>, b: Record<string, string>): boolean {
+  const filled = (paths: Record<string, string>) =>
+    Object.entries(paths).filter(([, path]) => (path ?? '').trim().length > 0)
+  const left = filled(a)
+  return left.length === filled(b).length && left.every(([key, path]) => b[key] === path)
+}
+
+/** Whether a save changed a configured game or app path; true with no baseline. */
+export function savedPathsChanged(before: PathState | null, after: PathState): boolean {
+  return (
+    !before ||
+    !samePaths(before.gamePaths, after.gamePaths) ||
+    !samePaths(before.appPaths, after.appPaths)
+  )
+}
+
 /** The sentence the save's one toast adds, or null when nothing is new. */
 export function describeReadySentence(names: string[]): string | null {
   if (names.length === 0) return null
   return `${joinNames(names)} ${names.length === 1 ? 'is' : 'are'} ready on the Games screen.`
+}
+
+/**
+ * The save's one toast: "Settings saved!", or, when the save set something up
+ * first, a sentence naming it, shown longer (#1122); a refused entry's warning
+ * carries that sentence too. `duration` is spread into notify, so the plain
+ * warning keeps Notify's default.
+ */
+export function describeSaveToast(
+  warning: string | null,
+  names: string[]
+): { message: string; type: 'success' | 'warn'; duration: [] | [number] } {
+  const ready = describeReadySentence(names)
+  if (warning && !ready) return { message: warning, type: 'warn', duration: [] }
+  if (!ready) return { message: 'Settings saved!', type: 'success', duration: [2500] }
+  const type = warning ? 'warn' : 'success'
+  const message = warning ? `${warning}. ${ready}` : `Settings saved. ${ready}`
+  return { message, type, duration: [getToastDuration(message, type)] }
 }
 
 export interface ReadyHintsValue {
@@ -138,23 +186,22 @@ export function useReadyHintsState(): { value: ReadyHintsValue; set: (hints: Rea
  */
 export function ReadyHintNote({
   hint,
-  takesFocus,
   onBackToGames
 }: {
   hint: ReadyHint
-  /** The first note of the save; the only one that may take focus. */
-  takesFocus: boolean
   onBackToGames?: () => void
 }): ReactNode {
   const buttonRef = useRef<HTMLButtonElement>(null)
-  const pendingRef = useRef(takesFocus)
+  const pendingRef = useRef(true)
+  const textId = useId()
   const { isAnyDirty } = useAppDirty()
 
   // A Save from the sticky bar takes the bar, and the Save button that had
   // focus, away a commit or two after this note appears, and focus falls to
   // the page body (#1141). Wait for the bar to go, the way useEditorHandOff
   // does, and take focus only if it fell: after the footer's Save it stays
-  // where the user put it.
+  // where the user put it. With two notes, the first one that is not inside
+  // a collapsed section takes it, and the other finds focus no longer fallen.
   useEffect(() => {
     if (!pendingRef.current) return
     const active = document.activeElement
@@ -167,14 +214,22 @@ export function ReadyHintNote({
     button.scrollIntoView?.({ block: 'nearest' })
   }, [isAnyDirty])
 
+  // The text is the button's description: focus can land on it while the
+  // save's toast is still being read, and a screen reader cuts that speech on
+  // a focus change. The scroll margins keep it clear of the title bar above
+  // and the toast below when it is scrolled into view (break-it on PR #1144).
+  // A basis on the text lets the button wrap under it in a narrow window.
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pl-12">
-      <p className="settings-sublabel min-w-0 flex-1">{hint.text}</p>
+      <p id={textId} className="settings-sublabel min-w-0 flex-1 basis-60">
+        {hint.text}
+      </p>
       <button
         ref={buttonRef}
         type="button"
         onClick={onBackToGames}
-        className="accent-surface-action action-hover-scale shrink-0 cursor-pointer rounded-lg px-3 py-2 text-xs font-semibold"
+        aria-describedby={textId}
+        className="accent-surface-action action-hover-scale shrink-0 scroll-mt-16 scroll-mb-24 cursor-pointer rounded-lg px-3 py-2 text-xs font-semibold"
       >
         Back to Games
       </button>

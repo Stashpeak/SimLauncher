@@ -52,8 +52,7 @@ export function AppsSection({
     onRemoveCustomSlot
   } = useAppsSettings()
   // The note under the first app a save gave a path; any edit of that path
-  // ends it, and undoing the edit does not bring it back (#1122). A first game
-  // in the same save has its own note, which takes focus instead.
+  // ends it, and undoing the edit does not bring it back (#1122).
   const ready = useReadyHints()
   const readyHint = ready?.hints.apps
   const readyStale = readyHint !== undefined && (appPaths[readyHint.key] || '') !== readyHint.path
@@ -258,11 +257,7 @@ export function AppsSection({
           )}
 
           {readyHint?.key === utility.key && !readyStale && (
-            <ReadyHintNote
-              hint={readyHint}
-              takesFocus={!ready?.hints.games}
-              onBackToGames={onBackToGames}
-            />
+            <ReadyHintNote hint={readyHint} onBackToGames={onBackToGames} />
           )}
         </div>
       ))}

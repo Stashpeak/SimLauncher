@@ -141,6 +141,7 @@ import { SettingsView } from '../../src/renderer/src/components/SettingsView'
 import { StickySaveBar } from '../../src/renderer/src/components/StickySaveBar'
 import { SettingsProvider } from '../../src/renderer/src/components/settings/SettingsContext'
 import { AppDirtyProvider, useAppDirty } from '../../src/renderer/src/contexts/AppDirtyContext'
+import { describeFirstReady } from '../../src/renderer/src/components/settings/readyHints'
 
 function SettingsHost({ children }: { children: ReactNode }): ReactNode {
   const { reportSettingsDirty } = useAppDirty()
@@ -294,6 +295,10 @@ describe('the save that sets up the first game (#1122)', () => {
     expect(button?.closest('div.flex-col')).toBe(rowOf(AC_PATH))
     expect(button?.getAttribute('type')).toBe('button')
     expect(button?.closest('[role="status"], [aria-live]')).toBeNull()
+    // Focus may land on it while the toast is still being read, and a screen
+    // reader cuts that speech on a focus change: the button says it again.
+    const describedBy = button?.getAttribute('aria-describedby')
+    expect(describedBy && document.getElementById(describedBy)?.textContent).toBe(AC_NOTE)
   })
 
   test("the note's Back to Games takes the App's way back", async () => {
@@ -354,6 +359,7 @@ describe('the save that sets up the first game (#1122)', () => {
     await renderTree()
     await type(AC_PATH, 'C:/Games/AC/acs.exe')
     await press(footerSave())
+    expect(backToGamesIn('games')).toBeDefined()
     await type(ACC_PATH, 'C:/Games/ACC/acc.exe')
     await press(footerSave())
 
@@ -415,5 +421,95 @@ describe('the save that sets up the first companion app (#1122)', () => {
     expect(backToGamesIn('games')).toBeDefined()
     expect(backToGamesIn('apps')).toBeDefined()
     expect(document.activeElement).toBe(backToGamesIn('games'))
+  })
+})
+
+// Break-it pass on the first commit of this PR.
+describe('first-save notes: the cases a break-it pass found (#1122)', () => {
+  test('removing an empty custom slot does not make an app already set up "first"', () => {
+    const ready = describeFirstReady(
+      { gamePaths: {}, appPaths: { customapp2: 'C:/Tools/Overlay.exe' } },
+      {
+        gamePaths: {},
+        appPaths: { customapp1: 'C:/Tools/Overlay.exe' },
+        appNames: {},
+        customSlots: 1
+      }
+    )
+    expect(ready.names).toEqual([])
+    expect(ready.hints).toEqual({})
+  })
+
+  test('a second Save that changes no path keeps the note', async () => {
+    await renderTree()
+    await type(AC_PATH, 'C:/Games/AC/acs.exe')
+    await press(footerSave())
+    await press(footerSave())
+
+    expect(backToGamesIn('games')).toBeDefined()
+  })
+
+  test('a refused entry next to a first game: one warning naming both, shown longer', async () => {
+    h.fake.refuseGamePaths = new Set(['acc'])
+    await renderTree()
+    await type(AC_PATH, 'C:/Games/AC/acs.exe')
+    await type(ACC_PATH, 'C:/Games/ACC/acc.txt')
+    await press(footerSave())
+
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    const [message, kind, duration] = h.notify.mock.calls[0]
+    expect(kind).toBe('warn')
+    expect(message).toMatch(
+      /^Not saved: Assetto Corsa Competizione \(.+\)\. Assetto Corsa is ready on the Games screen\.$/
+    )
+    expect(duration).toBeGreaterThan(5000)
+    expect(backToGamesIn('games')).toBeDefined()
+  })
+
+  test("with Games collapsed, the first app's note takes focus after a sticky-bar Save", async () => {
+    await renderTree()
+    await type(AC_PATH, 'C:/Games/AC/acs.exe')
+    await type(SIMHUB_PATH, 'C:/Tools/SimHub/SimHubWPF.exe')
+    const gamesHeader = container.querySelector<HTMLButtonElement>(
+      'section[data-section="games"] > h2 > button'
+    )!
+    await act(async () => gamesHeader.click())
+    expect(gamesHeader.getAttribute('aria-expanded')).toBe('false')
+
+    await press(barSave())
+
+    expect(document.activeElement).toBe(backToGamesIn('apps'))
+  })
+
+  test('the app note ends when its path is edited, and stays gone after undo', async () => {
+    h.fake.settings.gamePaths = { ac: 'C:/Games/AC/acs.exe' }
+    await renderTree()
+    await type(SIMHUB_PATH, 'C:/Tools/SimHub/SimHubWPF.exe')
+    await press(footerSave())
+    expect(backToGamesIn('apps')).toBeDefined()
+
+    await type(SIMHUB_PATH, 'C:/Tools/SimHub/Other.exe')
+    expect(backToGamesIn('apps')).toBeUndefined()
+    await type(SIMHUB_PATH, 'C:/Tools/SimHub/SimHubWPF.exe')
+    expect(backToGamesIn('apps')).toBeUndefined()
+  })
+
+  test('two first games in one save: one toast naming both, the plural note under the first', async () => {
+    await renderTree()
+    await type(AC_PATH, 'C:/Games/AC/acs.exe')
+    await type(ACC_PATH, 'C:/Games/ACC/acc.exe')
+    await press(footerSave())
+
+    expect(h.notify.mock.calls[0][0]).toBe(
+      'Settings saved. Assetto Corsa and Assetto Corsa Competizione are ready on the Games screen.'
+    )
+    expect(rowOf(AC_PATH).textContent).toContain(
+      "Your games are ready on the Games screen. Open a game's Profile Settings there to choose the apps that start with it."
+    )
+    expect(
+      Array.from(rowOf(ACC_PATH).querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Back to Games'
+      )
+    ).toBe(false)
   })
 })
