@@ -15,7 +15,7 @@ export {
   hasOtherActiveLaunchControllers,
   isLaunchActiveForGame,
   isLaunchAwaitingElevation,
-  isMarkedElevated,
+  mayRunElevated,
   registerActiveLaunch,
   unregisterActiveLaunch
 } from './processes/state'

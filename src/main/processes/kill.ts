@@ -1158,6 +1158,7 @@ export async function killProfileApps(
   const storedAppPathTargets = getStoredAppPathTargets()
   const validAppPathsToKill: string[] = []
   const killTasks: Promise<KillAttemptResult>[] = []
+  const attemptedPaths: string[] = []
   const killedExeNames = new Set<string>()
 
   // Validate the entire list before acting on any of it. An all-or-nothing
@@ -1245,6 +1246,7 @@ export async function killProfileApps(
 
     if (runningApp && runningApp.gameKey === gameKey && !runningApp.isGame) {
       suppressProcessNameMismatchWarning(appPath)
+      attemptedPaths.push(appPath)
       killTasks.push(killProcessTree(runningApp.process, appPath, runningApp.gameKey))
       killedExeNames.add(getExeName(appPath))
       return
@@ -1263,6 +1265,7 @@ export async function killProfileApps(
     const processName = getExeName(appPath)
 
     if (!killedExeNames.has(processName) && processNames.has(processName)) {
+      attemptedPaths.push(appPath)
       killTasks.push(killProcessByImageName(processName, appPath, gameKey))
       killedExeNames.add(processName)
     }
@@ -1270,5 +1273,5 @@ export async function killProfileApps(
 
   const result = await finalizeKillAttempts(await Promise.all(killTasks), gameKey)
   await publishRunningApps('kill')
-  return withStrandedConsentPrompts(result, strandedPromptCount)
+  return { ...withStrandedConsentPrompts(result, strandedPromptCount), attemptedPaths }
 }

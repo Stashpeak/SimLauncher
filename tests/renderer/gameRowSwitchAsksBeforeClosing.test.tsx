@@ -100,12 +100,17 @@ const GAME: Game = { key: 'iracing', name: 'iRacing', icon: 'assets/iracing.png'
 let container: HTMLDivElement
 let root: Root | null = null
 
+const onRunningStateRefresh = vi.fn().mockResolvedValue(undefined)
+
 async function renderRow({ isRunning = true, isGameRunning = true } = {}): Promise<void> {
-  container = document.createElement('div')
-  document.body.appendChild(container)
-  await act(async () => {
+  if (!root) {
+    container = document.createElement('div')
+    document.body.appendChild(container)
     root = createRoot(container)
-    root.render(
+  }
+  const mounted = root
+  await act(async () => {
+    mounted.render(
       <AppDirtyProvider>
         <GameRow
           game={GAME}
@@ -117,7 +122,7 @@ async function renderRow({ isRunning = true, isGameRunning = true } = {}): Promi
           isDimmed={false}
           launchState={IDLE_LAUNCH_STATE}
           launchLock={PASS_THROUGH_LAUNCH_LOCK}
-          onRunningStateRefresh={vi.fn().mockResolvedValue(undefined)}
+          onRunningStateRefresh={onRunningStateRefresh}
           onToggleEditor={vi.fn()}
           onCloseEditor={vi.fn()}
           cacheInitialized={true}
@@ -164,6 +169,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount())
+  root = null
   container.remove()
 })
 
@@ -380,5 +386,34 @@ describe('the switch acts on what was confirmed (#879, decisions 4 to 6)', () =>
       'Switched to VR. Closed Crew Chief. SimHub could not be closed and is still running.',
       'warn'
     ])
+  })
+})
+
+// Break-it review of #879.
+describe('what the plan could not see', () => {
+  // A prompt answered while main read the process list leaves an app the plan
+  // saw neither running nor waiting. The row then asks main rather than saving
+  // bare, and main, seeing the app, refuses with "Something changed".
+  test('a plan flagged as unsettled goes to main instead of the bare save', async () => {
+    getProfileSwitchDiffMock.mockResolvedValue({ ...switchPlan(), promptSettledDuringScan: true })
+    await renderRow()
+    await pick('VR')
+
+    expect(dialog()).toBeNull()
+    expect(switchProfileAppsMock).toHaveBeenCalledWith('iracing', 'monitor', 'vr', [])
+  })
+
+  // Everything the question named stopped while it was open, so the switch it
+  // confirmed is not the one that would happen. Said once, nothing saved.
+  test('a row that stopped running while the question was open does not save bare', async () => {
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
+    await renderRow()
+    await pick('VR')
+    await renderRow({ isRunning: false, isGameRunning: false })
+    await click('Switch Profile')
+
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(notifyMock).toHaveBeenCalledWith('Something changed. Pick the profile again.', 'warn')
   })
 })

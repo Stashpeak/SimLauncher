@@ -238,6 +238,12 @@ export interface ProfileSwitchPreview {
   close: ProfileSwitchPlanApp[]
   cancelPrompts: ProfileSwitchPlanApp[]
   start: ProfileSwitchPlanApp[]
+  /**
+   * A leaving app's prompt was answered while main read the process list, so
+   * the plan may miss its app. The row asks main to switch instead of saving
+   * bare, and main refuses if the app now runs.
+   */
+  promptSettledDuringScan?: boolean
 }
 
 /**

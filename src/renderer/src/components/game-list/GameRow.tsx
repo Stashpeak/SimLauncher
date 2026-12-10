@@ -13,6 +13,7 @@ import { formatKillFailures } from '../../lib/killFailures'
 import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsentPrompts'
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
 import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
+import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../../../../shared/profileSwitch'
 import {
   describeSwitchConfirmation,
   describeSwitchOutcome,
@@ -299,6 +300,14 @@ export function GameRow({
       // a boolean (Codex twice on #864).
       let ownLaunchRunId: number | null = null
 
+      // Confirmed, but the row stopped running while the question was open:
+      // the bare save it would now take is not the switch the user confirmed
+      // (break-it review of #879).
+      if (confirmedEntryIds !== null && !isRunning) {
+        notify(PROFILE_SWITCH_CHANGED_MESSAGE, 'warn')
+        return
+      }
+
       if (isRunning) {
         // What the switch may close: what the user confirmed, or nothing when
         // it asked nothing. Null when there is nothing for main to do at all.
@@ -336,7 +345,9 @@ export function GameRow({
             })
             return
           }
-          actionEntryIds = plan.start.length > 0 ? [] : null
+          // A plan that may have missed an app goes to main too, which plans
+          // again and refuses if the app now runs.
+          actionEntryIds = plan.start.length > 0 || plan.promptSettledDuringScan ? [] : null
         }
 
         if (actionEntryIds !== null) {

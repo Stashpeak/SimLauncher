@@ -1,5 +1,6 @@
 import { BUILT_IN_UTILITIES, GAMES } from '../shared/domain/registries'
 import { getPathDisplayName } from '../shared/path'
+import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../shared/profileSwitch'
 import {
   buildNamedProfileLaunchEntries,
   getNamedProfileLeavingKeys,
@@ -8,7 +9,7 @@ import {
 import {
   getPendingHandoffsForSlots,
   isLaunchAwaitingElevation,
-  isMarkedElevated,
+  mayRunElevated,
   readRunningProcessNames,
   resolveRunningConfiguredPaths
 } from './processes'
@@ -17,7 +18,7 @@ import { getStoredStringRecord } from './store'
 import { isValidExePath, normalizePathForComparison, pathsEqual } from './utils'
 
 /** What a switch refused by `isProfileSwitchConfirmed` says: no re-ask loop (#879, decision 6). */
-export const PROFILE_SWITCH_CHANGED_ERROR = 'Something changed. Pick the profile again.'
+export const PROFILE_SWITCH_CHANGED_ERROR = PROFILE_SWITCH_CHANGED_MESSAGE
 
 /**
  * What a profile switch will do, answered once for both the dialog that asks
@@ -70,11 +71,17 @@ export interface ProfileSwitchPlanApp {
   elevated?: boolean
 }
 
-/** The plan as the switch's confirmation reads it (#879). */
+/**
+ * The plan as the switch's confirmation reads it (#879). `promptSettledDuringScan`
+ * is passed on, because the preview has the same blind spot as the switch: it
+ * may not see an app whose prompt was answered while it scanned, and the row
+ * then has to ask main rather than save bare.
+ */
 export interface ProfileSwitchPreview {
   close: ProfileSwitchPlanApp[]
   cancelPrompts: ProfileSwitchPlanApp[]
   start: ProfileSwitchPlanApp[]
+  promptSettledDuringScan?: true
 }
 
 /**
@@ -104,10 +111,11 @@ export function describeProfileSwitchPlan(
   return {
     close: plan.close.map((entry) => ({
       ...describe(entry),
-      ...(isMarkedElevated(gameKey, entry.path) ? { elevated: true } : {})
+      ...(mayRunElevated(gameKey, entry.path) ? { elevated: true } : {})
     })),
     cancelPrompts: plan.cancelPrompts.map(describe),
-    start: plan.start.map(describe)
+    start: plan.start.map(describe),
+    ...(plan.promptSettledDuringScan ? { promptSettledDuringScan: true as const } : {})
   }
 }
 

@@ -21,9 +21,10 @@ interface ConfirmDialogProps {
   saveClassName?: string
   discardClassName?: string
   /**
-   * Which button has focus when the dialog opens. 'cancel' for a confirmation
-   * whose Save does something that cannot be taken back, so Enter keeps things
-   * as they are (#879).
+   * Which button has focus when the dialog opens, and which one Enter answers
+   * when focus is outside the buttons. 'cancel' for a confirmation whose Save
+   * does something that cannot be taken back, so Enter keeps things as they
+   * are (#879).
    */
   initialFocus?: 'save' | 'cancel'
 }
@@ -69,12 +70,16 @@ export function ConfirmDialog({
         return
       }
       e.preventDefault()
-      onSave()
+      // A dialog that starts on Cancel keeps Cancel as its default when focus
+      // has left the buttons, a click on the message text for one: its Save
+      // cannot be taken back, so Enter must not reach it that way (#879).
+      if (initialFocus === 'cancel') onCancel()
+      else onSave()
     }
 
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [isOpen, onCancel, onSave])
+  }, [isOpen, onCancel, onSave, initialFocus])
 
   const titleId = useId()
   const msgId = useId()

@@ -4866,6 +4866,28 @@ test('killProfileApps only kills the PID matching the requested executable path 
   )
 })
 
+// #879: the profile switch names what it closed, so it needs to know which
+// paths the kill acted on. The second pass kills one path per image name, so a
+// second same-named exe at another path gets no attempt at all; the switch must
+// not call that one closed.
+test('killProfileApps reports the paths it acted on, which leaves out a second same-named exe (#879)', async () => {
+  markExistingPath('C:/Tools/SimHub.exe')
+  markExistingPath('D:/Other/SimHub.exe')
+  processNames.add('simhub.exe')
+  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '4321')
+  registerProcess('D:/Other/SimHub.exe', 'simhub.exe', '9999')
+  const { killProfileApps } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe', other: 'D:/Other/SimHub.exe' }
+  })
+
+  const result = await killProfileApps(
+    'ac',
+    killEntries('C:/Tools/SimHub.exe', 'D:/Other/SimHub.exe')
+  )
+
+  expect(result.attemptedPaths).toEqual(['C:/Tools/SimHub.exe'])
+})
+
 test('killProfileApps excludes processes with null executable paths when resolving PIDs', async () => {
   markExistingPath('C:/Tools/SimHub.exe')
   processNames.add('simhub.exe')
