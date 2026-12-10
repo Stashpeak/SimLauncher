@@ -494,7 +494,7 @@ export async function finalizeKillAttempts(
   }
 }
 
-interface CompanionTarget {
+export interface CompanionTarget {
   processName: string
   appPath: string
   /** Whether this target closes by image name (`/IM`) or scoped to its path. */
@@ -547,7 +547,15 @@ function resolveCompanionTargetGameKey(target: CompanionTarget): string | undefi
   return target.gameKeys.length === 1 ? target.gameKeys[0] : undefined
 }
 
-function getProfileCompanionTargets(gameKey?: string) {
+/**
+ * The configured companions a Close Apps of `gameKey` (or of every game) would
+ * target, resolved from the stored profiles as they are now.
+ *
+ * Exported for auto-close, which takes this resolution when it arms and hands
+ * it back to `killLaunchedApps` 15 seconds later, so the close acts on the
+ * session that ended rather than on the profile as edited since (#827).
+ */
+export function getProfileCompanionTargets(gameKey?: string): Map<string, CompanionTarget> {
   const profiles = getStoredProfiles()
   const gamePaths = getStoredStringRecord('gamePaths')
   const appPaths = getStoredStringRecord('appPaths')
@@ -790,7 +798,26 @@ async function requestGracefulCloseForTargets(
   await wait(GRACEFUL_CLOSE_WINDOW_MS)
 }
 
-export async function killLaunchedApps(gameKey?: string): Promise<KillResult> {
+export interface KillLaunchedAppsOptions {
+  /**
+   * Close these configured companions instead of resolving them now. Auto-close
+   * passes the targets it resolved when it armed: a profile edited inside its
+   * window must neither add an app the session never had nor spare one it had
+   * (#827, decision 8). Copied before use, because the close deletes the
+   * targets a tracked child already covers.
+   *
+   * Only the configured companions. What SimLauncher launched itself for this
+   * game is still read from `runningProcesses`, which a profile edit does not
+   * change, and anything launched after arming moved the launch generation,
+   * which cancels the close before it gets here.
+   */
+  companionTargets?: ReadonlyMap<string, CompanionTarget>
+}
+
+export async function killLaunchedApps(
+  gameKey?: string,
+  options: KillLaunchedAppsOptions = {}
+): Promise<KillResult> {
   // Cancel any in-flight launchProfileApps sequence for this gameKey (or all
   // of them, for the gameKey-less tray/global kill) before touching the
   // process list — otherwise the launch loop can spawn its next queued app
@@ -832,7 +859,7 @@ export async function killLaunchedApps(gameKey?: string): Promise<KillResult> {
   // unclosed, see holdGamesDuringClose (#976).
   const releaseHeldGames = holdGamesDuringClose(getLaunchedGameKeys(gameKey))
   try {
-    return await closeLaunchedApps(gameKey, strandedPromptCount, releaseHeldGames)
+    return await closeLaunchedApps(gameKey, strandedPromptCount, releaseHeldGames, options)
   } finally {
     releaseHeldGames()
   }
@@ -841,11 +868,14 @@ export async function killLaunchedApps(gameKey?: string): Promise<KillResult> {
 async function closeLaunchedApps(
   gameKey: string | undefined,
   strandedPromptCount: number,
-  releaseHeldGames: () => void
+  releaseHeldGames: () => void,
+  options: KillLaunchedAppsOptions
 ): Promise<KillResult> {
   const { processNames } = await readRunningProcessNames()
   const isGameProcess = createLaunchedGameGuard()
-  const companionTargets = getProfileCompanionTargets(gameKey)
+  const companionTargets = options.companionTargets
+    ? new Map(options.companionTargets)
+    : getProfileCompanionTargets(gameKey)
   // Thunks, not promises. A `killProcessTree(...)` expression starts the kill
   // the moment it is evaluated, so building the list eagerly would force-kill
   // everything before the graceful phase below ever ran (#659). Nothing starts
