@@ -63,7 +63,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "45.6.1",
+    "electron": "45.8.1",
     "electron-builder": "26.18.1",
     "electron-vite": "6.0.0",
     "eslint": "^10.16.0",
@@ -89,6 +89,9 @@
     "postcss": "^8.5.23",
     "brace-expansion": "^5.0.12",
     "browserslist": "^4.28.7",
-    "@xmldom/xmldom": "^0.8.15"
+    "@xmldom/xmldom": "^0.8.15",
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   }
 }
