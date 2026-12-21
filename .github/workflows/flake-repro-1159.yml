@@ -21,10 +21,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: file-order-repeat, shard: 1, iterations: 6 }
-          - { mode: file-order-repeat, shard: 2, iterations: 6 }
-          - { mode: file-order-repeat, shard: 3, iterations: 6 }
-          - { mode: file-order-repeat, shard: 4, iterations: 6 }
+          - { mode: file-order, shard: 1, iterations: 25 }
+          - { mode: file-order, shard: 2, iterations: 25 }
+          - { mode: file-shuffle, shard: 1, iterations: 25 }
+          - { mode: file-shuffle, shard: 2, iterations: 25 }
+          - { mode: file-shuffle, shard: 3, iterations: 25 }
+          - { mode: file-shuffle, shard: 4, iterations: 25 }
+          - { mode: suite, shard: 1, iterations: 8 }
+          - { mode: suite, shard: 2, iterations: 8 }
+          - { mode: suite, shard: 3, iterations: 8 }
+          - { mode: enum-win, shard: 1, iterations: 30 }
+          - { mode: enum-win-churn, shard: 1, iterations: 30 }
     env:
       SIMLAUNCHER_DIAG_1159: '1'
       # Only read by the target-repeat modes: repeats the asserting test so a
@@ -93,6 +100,9 @@ jobs:
             echo "- 'same-named process' failures: $samename"
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+          # Red on any failed iteration or any call from an earlier test's
+          # module instance, so a green job means the repetitions were clean.
+          if [ "$fails" -ne 0 ] || [ "$leaks" -ne 0 ]; then exit 1; fi
 
       - name: Upload outputs
         if: always()
