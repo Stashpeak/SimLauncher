@@ -802,12 +802,12 @@ describe("another game's launch does not block a row with nothing running (#875)
  * real path on which the other launch can begin in that gap.
  */
 describe("a switch whose apps moved commits past another game's launch (#1166)", () => {
-  async function confirmSwitchParkedOnRefresh(): Promise<() => void> {
+  async function confirmSwitchParkedOnRefresh(closed = ['SimHub']): Promise<() => void> {
     getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
     switchProfileAppsMock.mockResolvedValue({
       success: true,
       closePhaseRan: true,
-      closed: ['SimHub'],
+      closed,
       launchedCount: 0
     })
     let settleRefresh: (() => void) | undefined
@@ -902,5 +902,26 @@ describe("a switch whose apps moved commits past another game's launch (#1166)",
     expect(warnings()).toEqual([
       expect.stringMatching(/^Launch is settling\. Try again in \d+s\.$/)
     ])
+  })
+
+  // CodeRabbit on #1171: main can run the switch and move nothing. The app it
+  // was to close exited on its own after the dialog, the destination starts
+  // nothing, and no prompt was cancelled, so the reply is a success with
+  // nothing closed or started. That switch keeps the running row's rule like an
+  // empty diff: refusing it leaves nothing half done.
+  test("control: a switch through main that moved nothing is still refused by another game's launch", async () => {
+    const releaseRefresh = await confirmSwitchParkedOnRefresh([])
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+
+    await act(async () => {
+      releaseRefresh()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
   })
 })

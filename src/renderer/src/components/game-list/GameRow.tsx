@@ -17,6 +17,7 @@ import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../../../../shared/profileSwitch
 import {
   describeSwitchConfirmation,
   describeSwitchOutcome,
+  movedApps,
   type ProfileSwitchReply
 } from '../../lib/profileSwitchMessages'
 import { useGameProfile } from '../../hooks/useGameProfile'
@@ -436,7 +437,9 @@ export function GameRow({
       // settle window stopped nothing there and left the new profile's apps
       // under the old profile's name. A running switch that moved nothing keeps
       // the running row's rule: refusing it leaves nothing half done, and #987
-      // relies on that.
+      // relies on that. That is an empty diff, and also a switch main ran that
+      // found nothing left to do, so it is judged by what main did, not by
+      // whether main was asked (`movedApps`).
       //
       // The lock this switch took itself never refuses: it is held through
       // main's settle window, so refusing it would refuse every switch that
@@ -450,7 +453,7 @@ export function GameRow({
       // a launch the user just started, which is #843 itself and gives them a
       // game that never starts with nothing on screen to explain it.
       const ownsLock = launchLock.read().runId === ownLaunchRunId
-      const lateRefusal = ownsLock ? null : getLaunchRefusal(isRunning && !switchResult)
+      const lateRefusal = ownsLock ? null : getLaunchRefusal(isRunning && !movedApps(switchResult))
       if (lateRefusal) {
         notify(lateRefusal, 'warn')
         return
