@@ -10840,10 +10840,18 @@ function adoptionStore(
   }
 }
 
-/** The row's commit: the store names the incoming profile, then the claim ends. */
+/**
+ * The row's commit: the store names the incoming profile, then the claim ends.
+ * A new object, as electron-store writes one: a tick that read the store
+ * before the commit keeps what it read.
+ */
 function commitStoredProfile(gameKey: string, profileId: string): void {
-  const profiles = storeData.profiles as Record<string, { activeProfileId: string }>
+  const profiles = structuredClone(storeData.profiles) as Record<
+    string,
+    { activeProfileId: string }
+  >
   profiles[gameKey].activeProfileId = profileId
+  storeData.profiles = profiles
 }
 
 const switchOwner = { id: 1, once: vi.fn() } as unknown as WebContents
@@ -10982,6 +10990,38 @@ test('a switch that ends without its commit republishes the stored profile (#840
       ])
     })
   ])
+})
+
+// CodeRabbit on #1176. A tick reads the store, then awaits the path
+// resolution, then judges. A commit landing in that await used to leave it
+// with the store from BEFORE the commit and no claim left to name the incoming
+// profile, so it judged by the profile being left and surfaced its companions
+// for one publish. The claim's incoming profile is now read in the same step
+// as the store, so the tick judges by the incoming profile either way.
+test('a commit landing mid-tick does not judge the game by the profile being left (#840)', async () => {
+  const { getRunningApps } = await loadProcessModulesWithStore(adoptionStore())
+  const claim = await import('../../src/main/processes/switchClaim')
+  const running = await import('../../src/main/processes/running')
+  startedOutsideSimLauncher()
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+
+  // Observers run just before the tick reads the store. A microtask queued
+  // there runs once the tick reaches its first await after that read, which is
+  // the path resolution: exactly where a commit IPC can land.
+  let committed = false
+  running.registerProcessScanObserver(() => {
+    if (committed) return
+    committed = true
+    queueMicrotask(() => {
+      commitStoredProfile('ac', 'quiet')
+      claim.commitProfileSwitch('ac', token)
+    })
+  })
+  const acrossTheCommit = await surfacedPaths(getRunningApps)
+
+  expect(committed).toBe(true)
+  expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
+  expect(acrossTheCommit).not.toContain('C:/Tools/SimHub.exe')
 })
 
 // The incoming id is matched exactly. `resolveNamedProfile` would answer a
