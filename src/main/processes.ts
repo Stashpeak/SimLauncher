@@ -26,6 +26,16 @@ export {
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs
 } from './processes/spawn'
+export {
+  armProfileSwitchBackstop,
+  claimProfileSwitch,
+  commitProfileSwitch,
+  getProfileSwitchCommitRefusal,
+  beginProfileSwitch,
+  getProfileSwitchLaunchRefusal,
+  isProfileSwitchActive,
+  releaseProfileSwitch
+} from './processes/switchClaim'
 export { readRunningProcessNames, invalidateProcessNameCache } from './processes/tasklist'
 export { resolveRunningConfiguredPaths } from './processes/win32KillUtils'
 export type { RunningAppsChangedPayload, RunningAppsChangeReason } from './processes/running'

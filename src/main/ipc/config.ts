@@ -37,8 +37,12 @@ import {
   abortActiveLaunches,
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
+  commitProfileSwitch,
+  getProfileSwitchCommitRefusal,
   isLaunchActiveForGame,
-  publishRunningApps
+  isProfileSwitchActive,
+  publishRunningApps,
+  releaseProfileSwitch
 } from '../processes'
 import { applyTrayVisibility } from '../tray'
 import { applyRuntimeConfigSettings, getMainWindow, sendToRenderer } from '../window'
@@ -296,6 +300,8 @@ function keepStoredActiveProfileIds(incoming: Record<string, StoredProfileSet>):
 // shows it as is, the editor's save and delete put what did not happen first.
 const LAUNCH_ACTIVE_PROFILE_ERROR =
   'The game is still launching, so its profile cannot change yet. Try again when it finishes.'
+const SWITCH_ACTIVE_PROFILE_ERROR =
+  "This game's profile switch is still finishing, so its active profile cannot change yet. Try again in a moment."
 
 type ProfileCommit = { success: true } | { success: false; reason: 'launch-active'; error: string }
 
@@ -318,11 +324,15 @@ type ProfileCommit = { success: true } | { success: false; reason: 'launch-activ
  *
  * Synchronous from the read to the write. electron-store writes synchronously,
  * so nothing else in main can write profiles in between.
+ *
+ * `afterWrite` runs right after the write and before anything is published:
+ * the row's switch ends its claim there (#840).
  */
 function commitProfileSet(
   gameKey: string,
   profileSet: StoredProfileSet,
-  reportStranded: (count: number) => void = reportStrandedConsentPrompts
+  reportStranded: (count: number) => void = reportStrandedConsentPrompts,
+  afterWrite?: () => void
 ): ProfileCommit {
   // Computed BEFORE the write, because the outgoing side only exists on disk
   // until the write below replaces it.
@@ -337,6 +347,7 @@ function commitProfileSet(
   const profiles = isRecord(storedProfiles) ? storedProfiles : {}
   profiles[gameKey] = profileSet
   store.set('profiles', profiles)
+  afterWrite?.()
   // A pending UAC handoff has never started, so it is in no tasklist snapshot,
   // so `switch-profile-apps` can never see it through its kill phase. And the
   // renderer often does not reach that handler at all, because it gates the
@@ -377,6 +388,60 @@ function commitProfileSet(
     console.error('Failed to publish running apps after a profile change:', err)
   })
   return { success: true }
+}
+
+/**
+ * `set-active-profile` without its argument check. Ends the switch's claim
+ * when it writes; a refusal leaves that to the handler.
+ */
+function setActiveProfile(gameKey: string, profileId: string, switchClaim: string | undefined) {
+  const storedEntry = getStoredProfiles()[gameKey]
+  const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
+  // Checked before anything is written or cancelled (Astra on #1176): a commit
+  // that is not the game's current switch writes nothing, see
+  // `getProfileSwitchCommitRefusal`. The row shows `error` as its toast.
+  const staleCommitError = getProfileSwitchCommitRefusal(gameKey, switchClaim, profileId)
+  if (staleCommitError) {
+    return {
+      success: false,
+      reason: 'switch-superseded' as const,
+      error: staleCommitError,
+      profileSet: storedSet
+    }
+  }
+  // A profile deleted after the menu was drawn gets nothing written. Falling
+  // back to another one would switch to a profile the user never picked.
+  const nextSet =
+    storedSet && hasStoredNamedProfile(gameKey, profileId)
+      ? getSanitizedProfileSet(gameKey, { ...storedSet, activeProfileId: profileId })
+      : undefined
+  if (!nextSet) {
+    return { success: false, reason: 'profile-missing' as const, profileSet: storedSet }
+  }
+  // Returned rather than pushed. The switch's own toast says it, so a screen
+  // reader hears one announcement: a pushed toast is a second write to the
+  // same live region, and only the last one is read (#879). This handler has
+  // one caller, which reads it.
+  let strandedConsentPrompts = 0
+  // The claim ends between the write and the publish (Astra on #1176). The
+  // publish reconciles synchronously and skips a game whose claim is held, so
+  // ending it afterwards left a switch to a profile with tracking off holding
+  // the records of the profile it left, and a later Close Apps closed an app
+  // of an untracked profile (#591). Quiet: the publish that follows is the
+  // republish.
+  const commit = commitProfileSet(
+    gameKey,
+    nextSet,
+    (count) => {
+      strandedConsentPrompts = count
+    },
+    switchClaim === undefined ? undefined : () => commitProfileSwitch(gameKey, switchClaim)
+  )
+  return {
+    ...commit,
+    profileSet: commit.success ? nextSet : storedSet,
+    ...(strandedConsentPrompts > 0 ? { strandedConsentPrompts } : {})
+  }
 }
 
 export function registerConfigHandlers(): void {
@@ -599,6 +664,20 @@ export function registerConfigHandlers(): void {
     if (typeof gameKey !== 'string' || !gameKey) return
     const sanitizedProfileSet = getSanitizedProfileSet(gameKey, profileSet)
     if (!sanitizedProfileSet) return
+    // While a switch of the game runs or is held, from its registration to its
+    // commit, nothing else changes its active profile (Astra on #1176, #1178):
+    // the switch's commit lands afterwards and would overwrite the choice, as
+    // it did for a profile created and made active, or deleted with another
+    // put in its place, in a row that remounted mid-switch. An edit or a
+    // rename keeps the active id and goes through, and so does anything
+    // during an ordinary launch.
+    if (isProfileSwitchActive(gameKey)) {
+      const stored = getStoredProfiles()[gameKey]
+      const storedActiveId = isStoredProfileSet(stored) ? stored.activeProfileId : undefined
+      if (sanitizedProfileSet.activeProfileId !== storedActiveId) {
+        return { success: false, reason: 'switch-active', error: SWITCH_ACTIVE_PROFILE_ERROR }
+      }
+    }
     return commitProfileSet(gameKey, sanitizedProfileSet)
   })
 
@@ -610,35 +689,30 @@ export function registerConfigHandlers(): void {
   //
   // Every reply carries the set as stored, so the row redraws from what is on
   // disk without a second read that could race another write.
-  ipcMain.handle('set-active-profile', (_event, gameKey: unknown, profileId: unknown) => {
-    if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
-      return { success: false, reason: 'profile-missing' }
+  ipcMain.handle(
+    'set-active-profile',
+    (_event, gameKey: unknown, profileId: unknown, switchClaim: unknown) => {
+      if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
+        return { success: false, reason: 'profile-missing' }
+      }
+      const token = typeof switchClaim === 'string' ? switchClaim : undefined
+      const reply = setActiveProfile(gameKey, profileId, token)
+      // The switch's claim ends here whatever the answer (#987 criterion 3,
+      // #840): after this handler the store is the truth for the game, written
+      // or not, and a refusal that kept the claim would hold the game while the
+      // row has already given up. A commit ended it during its write; a refusal
+      // ends it here and republishes, since the scan drew the incoming profile
+      // and the store kept the old one. Synchronous with the answer, so nothing
+      // in main sees the claim and the store disagree.
+      //
+      // Only the claim this commit's switch took, named by its token: a commit
+      // that arrives after its claim ended and a newer switch claimed the game
+      // must not end that one's claim. A commit with no token (a switch with
+      // nothing to move never claims) ends none.
+      if (!reply.success && token !== undefined) releaseProfileSwitch(gameKey, token)
+      return reply
     }
-    const storedEntry = getStoredProfiles()[gameKey]
-    const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
-    // A profile deleted after the menu was drawn gets nothing written. Falling
-    // back to another one would switch to a profile the user never picked.
-    const nextSet =
-      storedSet && hasStoredNamedProfile(gameKey, profileId)
-        ? getSanitizedProfileSet(gameKey, { ...storedSet, activeProfileId: profileId })
-        : undefined
-    if (!nextSet) {
-      return { success: false, reason: 'profile-missing', profileSet: storedSet }
-    }
-    // Returned rather than pushed. The switch's own toast says it, so a screen
-    // reader hears one announcement: a pushed toast is a second write to the
-    // same live region, and only the last one is read (#879). This handler has
-    // one caller, which reads it.
-    let strandedConsentPrompts = 0
-    const commit = commitProfileSet(gameKey, nextSet, (count) => {
-      strandedConsentPrompts = count
-    })
-    return {
-      ...commit,
-      profileSet: commit.success ? nextSet : storedSet,
-      ...(strandedConsentPrompts > 0 ? { strandedConsentPrompts } : {})
-    }
-  })
+  )
 
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {
     const sanitizedProfiles = getSanitizedProfileRecord(profiles)

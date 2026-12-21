@@ -758,7 +758,9 @@ export function useProfileEditor({
     setProfileDeleteConfirm(null)
     // Main refuses it while the game launches, which the check before the
     // confirmation cannot rule out: its lock is renderer state that a reload or
-    // a list remount resets (#843). Nothing was deleted.
+    // a list remount resets (#843). And while the game's profile switch is
+    // still finishing, since the delete puts another profile in place (#840).
+    // Nothing was deleted.
     if (deleted?.success === false) {
       notify(`${activeProfile.name} was not deleted. ${deleted.error}`, 'warn')
       return

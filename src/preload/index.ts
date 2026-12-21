@@ -43,6 +43,8 @@ const electronAPI: ElectronAPI = {
       toProfileId,
       confirmedEntryIds
     ),
+  releaseProfileSwitch: (gameKey: string, token: string) =>
+    ipcRenderer.invoke('release-profile-switch', gameKey, token),
   browsePath: (inputId: string) => ipcRenderer.invoke('browse-path', inputId),
   onAppLaunchError: (cb: (data: unknown) => void) => {
     const handler = (_: unknown, data: unknown) => cb(data)
@@ -147,8 +149,8 @@ const electronAPI: ElectronAPI = {
   getProfiles: () => ipcRenderer.invoke('get-profiles'),
   saveProfile: (gameKey: string, profileSet: unknown) =>
     ipcRenderer.invoke('save-profile', gameKey, profileSet),
-  setActiveProfile: (gameKey: string, profileId: string) =>
-    ipcRenderer.invoke('set-active-profile', gameKey, profileId),
+  setActiveProfile: (gameKey: string, profileId: string, switchClaim?: string) =>
+    ipcRenderer.invoke('set-active-profile', gameKey, profileId, switchClaim),
   saveProfiles: (profiles: unknown) => ipcRenderer.invoke('save-profiles', profiles),
   getMigrationFlags: () => ipcRenderer.invoke('get-migration-flags'),
   setMigrationFlags: (patch: unknown) => ipcRenderer.invoke('set-migration-flags', patch),

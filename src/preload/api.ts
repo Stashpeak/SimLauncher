@@ -68,21 +68,32 @@ export interface ProfileWriteLaunchActive {
 /**
  * Result of a 'save-profile' call (#843). `undefined` means main dropped a
  * malformed set without writing, which callers treat as before: as a write that
- * went through, since there is nothing to tell the user.
+ * went through, since there is nothing to tell the user. 'switch-active': the
+ * save would change the active profile while the game's profile switch is
+ * still finishing, so nothing was written; `error` is a sentence for the user
+ * (#840).
  */
-export type SaveProfileResult = { success: true } | ProfileWriteLaunchActive | undefined
+export type SaveProfileResult =
+  | { success: true }
+  | ProfileWriteLaunchActive
+  | { success: false; reason: 'switch-active'; error: string }
+  | undefined
 
 /**
  * Result of a 'set-active-profile' call (#843). `profileSet` is the game's set
  * as stored after the call, written or not, so the renderer can redraw from it
  * without a second read. It is absent only when the game has no stored set.
  * 'profile-missing': the profile is no longer in the stored set, so nothing was
- * written. `strandedConsentPrompts` is returned to the caller instead of pushed
- * to the toast layer, so the switch can say it in its own toast (#879).
+ * written. 'switch-superseded': the commit is not the game's current switch (a
+ * newer switch took over, its claim ended, or it names another profile), so
+ * nothing was written; `error` is a sentence for the user (#840).
+ * `strandedConsentPrompts` is returned to the caller instead of pushed to the
+ * toast layer, so the switch can say it in its own toast (#879).
  */
 export type SetActiveProfileResult =
   | { success: true; profileSet: unknown; strandedConsentPrompts?: number }
   | (ProfileWriteLaunchActive & { profileSet: unknown })
+  | { success: false; reason: 'switch-superseded'; error: string; profileSet?: unknown }
   | { success: false; reason: 'profile-missing'; profileSet?: unknown }
 
 export interface MigrationFlags {
@@ -265,6 +276,13 @@ export interface ProfileSwitchResult extends LaunchResult {
   started?: string[]
   /** `error`: why, as the sentence a Launch shows; absent when Windows did not say. */
   failedToStart?: { name: string; error?: string }[]
+  /**
+   * Main holds the switch from its close phase until the commit (#987). Present
+   * on every reply from that point on. The commit hands it back through
+   * `setActiveProfile`; any exit that does not reach the commit gives it back
+   * through `releaseProfileSwitch`.
+   */
+  switchClaim?: string
 }
 
 export interface KillResult {
@@ -354,6 +372,11 @@ export interface ElectronAPI {
     toProfileId: string,
     confirmedEntryIds: string[]
   ) => Promise<ProfileSwitchResult>
+  /**
+   * Give back the claim a switch's reply carried, when the switch does not
+   * reach `setActiveProfile` (#987). Frees only the claim `token` names.
+   */
+  releaseProfileSwitch: (gameKey: string, token: string) => Promise<void>
   browsePath: (inputId: string) => Promise<BrowsePathResult>
   // The three main-to-renderer push subscriptions. Each registers `cb` for the
   // lifetime of the returned `Unsubscribe` and is consumed by NotifyProvider,
@@ -414,9 +437,14 @@ export interface ElectronAPI {
   saveProfile: (gameKey: string, profileSet: unknown) => Promise<SaveProfileResult>
   /**
    * Make `profileId` the game's active profile, changing nothing else in the
-   * stored set (#843). The row's profile switch commits through this.
+   * stored set (#843). The row's profile switch commits through this, with the
+   * claim its `switchProfileApps` reply carried, which main then ends (#987).
    */
-  setActiveProfile: (gameKey: string, profileId: string) => Promise<SetActiveProfileResult>
+  setActiveProfile: (
+    gameKey: string,
+    profileId: string,
+    switchClaim?: string
+  ) => Promise<SetActiveProfileResult>
   saveProfiles: (profiles: unknown) => Promise<void>
   getMigrationFlags: () => Promise<MigrationFlags>
   setMigrationFlags: (patch: Partial<MigrationFlags>) => Promise<void>

@@ -57,6 +57,14 @@ export interface MainLaunchState {
    * item 4).
    */
   settleGameKey: string | null
+  /**
+   * Games whose profile switch main holds: past its close phase, not yet
+   * committed or given up (#987 criterion 3). Until the commit the store still
+   * names the profile being left, so main neither adopts these games (#840) nor
+   * counts its launch lock free. Game keys only: the token that releases a
+   * claim stays in main, and the row has its own from the switch's reply.
+   */
+  switchingGameKeys: string[]
   /** Per-game watcher state; always empty until #987's watcher PR. */
   watchers: Record<string, WatcherState>
 }

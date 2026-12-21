@@ -47,7 +47,7 @@ export interface UseGameProfileResult {
   loadProfileSet: () => Promise<GameProfileSet>
   getProfileRuntimeConfig: () => Promise<GameProfileSet>
   saveProfileSet: (nextProfileSet: GameProfileSet) => Promise<SaveProfileReply>
-  setActiveProfile: (profileId: string) => Promise<SetActiveProfileReply>
+  setActiveProfile: (profileId: string, switchClaim?: string) => Promise<SetActiveProfileReply>
 }
 
 export function useGameProfile(
@@ -139,8 +139,8 @@ export function useGameProfile(
   // that: on success the new profile with any rename that landed meanwhile, on
   // a refusal the profile that is still active.
   const setActiveProfile = useCallback(
-    async (profileId: string): Promise<SetActiveProfileReply> => {
-      const reply = await commitActiveProfile(gameKey, profileId)
+    async (profileId: string, switchClaim?: string): Promise<SetActiveProfileReply> => {
+      const reply = await commitActiveProfile(gameKey, profileId, switchClaim)
       if (reply.profileSet === undefined) {
         return reply
       }

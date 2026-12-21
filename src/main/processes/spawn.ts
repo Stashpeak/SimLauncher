@@ -46,6 +46,7 @@ import {
   unregisterPendingElevatedHandoff
 } from './state'
 import { isConsoleExecutable } from './subsystem'
+import { describeProfileSwitchClaims, isProfileSwitchInFlight } from './switchClaim'
 import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
 import { resolveRunningConfiguredPaths } from './win32KillUtils'
 import { buildWindowsArgumentLine } from './windowsCommandLine'
@@ -212,11 +213,32 @@ export function getLaunchSettleRefusal(now = Date.now()): string | undefined {
   return remainingMs > 0 ? formatLaunchSettleRefusal(remainingMs) : undefined
 }
 
+/**
+ * Whether main's launch lock is held by anything: a sequence inside
+ * `launchProfileApps`, a handler registered before it (#716), the settle window
+ * after one (#875), or a profile switch past its close phase and not yet
+ * committed (#987 criterion 3). The question for anything main starts on its
+ * own (#987's watcher): starting into any of these breaks what that half
+ * protects, the last one by making the row's commit refuse and leaving a half
+ * switch. The user's own launches keep their own gates and refusals.
+ */
+export function isLaunchLockBusy(now = Date.now()): boolean {
+  return (
+    isAnyLaunchActive() ||
+    hasOtherActiveLaunchControllers() ||
+    getLaunchSettleRemainingMs(now) > 0 ||
+    isProfileSwitchInFlight()
+  )
+}
+
 /** The launch gate as the next Launch click would find it, for the debug snapshot (#867). */
 export function describeLaunchGate(now = Date.now()) {
   return {
     sequencesRunning: Array.from(activeLaunches),
     postLaunchBlockRemainingMs: getLaunchSettleRemainingMs(now),
+    // A Launch click on a game with a claim here is refused (#840), and any
+    // claim makes `isLaunchLockBusy` busy.
+    profileSwitchClaims: describeProfileSwitchClaims(now),
     launchRunId,
     lateElevatedOutcomes: Array.from(lateElevatedOutcomes, ([handoffId, outcome]) => ({
       handoffId,

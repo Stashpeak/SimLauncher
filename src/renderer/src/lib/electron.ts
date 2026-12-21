@@ -2,6 +2,7 @@ export const launchProfile = window.electronAPI.launchProfile
 export const relaunchMissingProfile = window.electronAPI.relaunchMissingProfile
 export const getProfileSwitchDiff = window.electronAPI.getProfileSwitchDiff
 export const switchProfileApps = window.electronAPI.switchProfileApps
+export const releaseProfileSwitch = window.electronAPI.releaseProfileSwitch
 export const browsePath = window.electronAPI.browsePath
 export const onAppLaunchError = window.electronAPI.onAppLaunchError
 export const onProcessNameMismatchWarning = window.electronAPI.onProcessNameMismatchWarning

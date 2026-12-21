@@ -39,6 +39,7 @@ test('the first read is revision 1 and idle', () => {
     launchingOrigin: null,
     settleUntil: null,
     settleGameKey: null,
+    switchingGameKeys: [],
     watchers: {}
   })
 })
