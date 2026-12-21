@@ -26,6 +26,23 @@ export function joinNames(names: readonly string[]): string {
 const isOrAre = (names: readonly string[]) => (names.length === 1 ? 'is' : 'are')
 
 /**
+ * Whether main's switch changed anything: closed an app, started one (a start
+ * still waiting on its prompt counts, as it does in `launchedCount`), or
+ * cancelled a leaving app's prompt (`strandedConsentPrompts`). A switch main
+ * ran can move nothing, when the app it was to close exited on its own and
+ * the destination starts nothing, and the row then treats it like an empty
+ * diff (#1166, CodeRabbit on #1171).
+ */
+export function movedApps(result: ProfileSwitchReply | undefined): boolean {
+  if (!result) return false
+  return (
+    (result.closed?.length ?? 0) > 0 ||
+    (result.launchedCount ?? 0) > 0 ||
+    (result.strandedConsentPrompts ?? 0) > 0
+  )
+}
+
+/**
  * The confirmation's body, asked only when the switch closes something (#879,
  * decision 3): every app it closes and every app it starts, by name. A leaving
  * app still waiting for administrator permission gets its own sentence, since

@@ -575,6 +575,20 @@ describe("the row mirrors main's settle window (#875)", () => {
   })
 })
 
+const ANOTHER = 'acc'
+
+async function settle(rounds = 6): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
+}
+
+function warnings(): unknown[] {
+  return notifyMock.mock.calls.filter(([, type]) => type === 'warn').map(([message]) => message)
+}
+
 /**
  * #875 decision 9, item 4 (2026-12-08, restated 2026-12-10): another game's
  * launch does not block a row with nothing running. Its switch is a bare save,
@@ -584,20 +598,6 @@ describe("the row mirrors main's settle window (#875)", () => {
  * launch would hide that launch from every row.
  */
 describe("another game's launch does not block a row with nothing running (#875)", () => {
-  const ANOTHER = 'acc'
-
-  async function settle(rounds = 6): Promise<void> {
-    for (let i = 0; i < rounds; i++) {
-      await act(async () => {
-        await Promise.resolve()
-      })
-    }
-  }
-
-  function warnings(): unknown[] {
-    return notifyMock.mock.calls.filter(([, type]) => type === 'warn').map(([message]) => message)
-  }
-
   test('switches while another game launches', async () => {
     await mountRow()
     await act(async () => {
@@ -786,5 +786,142 @@ describe("another game's launch does not block a row with nothing running (#875)
     expect(warnings()).toEqual([
       expect.stringMatching(/^Launch is settling\. Try again in \d+s\.$/)
     ])
+  })
+})
+
+/**
+ * #1166: a running switch whose apps main already moved is not stopped at its
+ * commit by another game's launch. What is left of it then is the id commit,
+ * which main refuses only while THIS game launches, and which cancels only
+ * this game's own controller and handoffs (configProfileSwitchHandoff.test.ts
+ * pins that side). Refusing it used to leave the new profile's apps running
+ * under the old profile's name.
+ *
+ * The switch below reports no settle window, so it hands its lock back at once
+ * and another game's Launch is live while the refresh is still pending: the
+ * real path on which the other launch can begin in that gap.
+ */
+describe("a switch whose apps moved commits past another game's launch (#1166)", () => {
+  async function confirmSwitchParkedOnRefresh(closed = ['SimHub']): Promise<() => void> {
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed,
+      launchedCount: 0
+    })
+    let settleRefresh: (() => void) | undefined
+    onRunningStateRefreshMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleRefresh = () => resolve()
+        })
+    )
+
+    await mountRow(true)
+    await clickProfile('Race')
+    const confirm = Array.from(document.body.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Switch Profile')
+    )
+    await act(async () => {
+      confirm!.click()
+    })
+
+    // Main has moved the apps, and the commit waits on the refresh.
+    expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(lock!.read().phase).toBe('idle')
+    return () => settleRefresh?.()
+  }
+
+  test('another game launching during the refresh: the row ends on the new profile', async () => {
+    const releaseRefresh = await confirmSwitchParkedOnRefresh()
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+    const otherLaunch = lock!.read()
+
+    await act(async () => {
+      releaseRefresh()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).toHaveBeenCalledTimes(1)
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+    expect(warnings()).toEqual([])
+    expect(notifyMock).toHaveBeenLastCalledWith(
+      'Switched to Race. Closed SimHub.',
+      'success',
+      expect.any(Number)
+    )
+    // The other game's launch is untouched: its lock is the same run, and the
+    // switch sent nothing else to main.
+    expect(lock!.read()).toEqual(otherLaunch)
+    expect(switchProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(launchProfileMock).not.toHaveBeenCalled()
+  })
+
+  test("another game's settle window starting during the refresh does not stop it either", async () => {
+    const releaseRefresh = await confirmSwitchParkedOnRefresh()
+
+    await act(async () => {
+      await lock!.run(ANOTHER, async () => ({ success: true, settleRemainingMs: SETTLE_MS }))
+    })
+    const otherWindow = lock!.read()
+    expect(otherWindow).toMatchObject({ phase: 'settling', gameKey: ANOTHER })
+
+    await act(async () => {
+      releaseRefresh()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+    expect(warnings()).toEqual([])
+    expect(lock!.read()).toEqual(otherWindow)
+  })
+
+  // The refusals this does not relax. This game's own launch beginning in the
+  // same gap is pinned by "a switch that started nothing stops claiming the
+  // lock it released (#864)" above, and a running switch that moved nothing by
+  // "a running row's empty-diff switch is still refused..." (#875). This one is
+  // this game's own settle window, which the bare-save rule also refuses.
+  test("control: this game's own settle window beginning in the refresh still refuses", async () => {
+    const releaseRefresh = await confirmSwitchParkedOnRefresh()
+
+    await act(async () => {
+      await lock!.run(GAME.key, async () => ({ success: true, settleRemainingMs: SETTLE_MS }))
+    })
+
+    await act(async () => {
+      releaseRefresh()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual([
+      expect.stringMatching(/^Launch is settling\. Try again in \d+s\.$/)
+    ])
+  })
+
+  // CodeRabbit on #1171: main can run the switch and move nothing. The app it
+  // was to close exited on its own after the dialog, the destination starts
+  // nothing, and no prompt was cancelled, so the reply is a success with
+  // nothing closed or started. That switch keeps the running row's rule like an
+  // empty diff: refusing it leaves nothing half done.
+  test("control: a switch through main that moved nothing is still refused by another game's launch", async () => {
+    const releaseRefresh = await confirmSwitchParkedOnRefresh([])
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+
+    await act(async () => {
+      releaseRefresh()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
   })
 })

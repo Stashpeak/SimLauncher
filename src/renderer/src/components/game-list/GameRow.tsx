@@ -17,6 +17,7 @@ import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../../../../shared/profileSwitch
 import {
   describeSwitchConfirmation,
   describeSwitchOutcome,
+  movedApps,
   type ProfileSwitchReply
 } from '../../lib/profileSwitchMessages'
 import { useGameProfile } from '../../hooks/useGameProfile'
@@ -167,9 +168,12 @@ export function GameRow({
   // is a switch too (#843). One helper, so the two cannot drift apart. Read from
   // the lock as it is now rather than from the rendered prop, so it is right
   // whenever it is asked. With nothing running, only this game's own lock
-  // refuses (#875 decision 9, item 4).
+  // refuses (#875 decision 9, item 4). The switch's last check passes
+  // `rowIsRunning` itself, to give a switch whose apps moved that same rule
+  // (#1166).
   const getLaunchRefusal = useCallback(
-    () => describeProfileChangeRefusal(launchLock.read(), game.key, game.name, isRunning),
+    (rowIsRunning = isRunning) =>
+      describeProfileChangeRefusal(launchLock.read(), game.key, game.name, rowIsRunning),
     [launchLock, game.key, game.name, isRunning]
   )
 
@@ -418,24 +422,38 @@ export function GameRow({
       // guard never runs. A launch starting during either await would otherwise
       // arrive here unopposed. Main refuses the commit while this game launches
       // (#843), but not during another game's launch or the settle window, which
-      // this check covers for a running row. A bare save from a row with nothing
-      // running is refused only by this game's own lock (#875 decision 9, item
-      // 4), and `isRunning` is the path this switch took, not the row as it is
-      // now: a bare save stays one if the row starts running meanwhile.
+      // this check covers for a running row whose switch moved nothing. A bare
+      // save from a row with nothing running is refused only by this game's own
+      // lock (#875 decision 9, item 4), and `isRunning` is the path this switch
+      // took, not the row as it is now: a bare save stays one if the row starts
+      // running meanwhile.
       //
-      // Bailing here can leave a switch half applied, when `switchProfileApps`
-      // succeeded and a launch began during the refresh that follows it. That
-      // is the better of the two outcomes and is chosen deliberately: an
-      // unsaved profile whose apps have moved is visible, recoverable by
-      // retrying the switch, and the same shape this function already produces
-      // on a failed switch. The alternative is killing a launch the user just
-      // started, which is #843 itself and gives them a game that never starts
-      // with nothing on screen to explain it.
-      const lockNow = launchLock.read()
-      const lateRefusal =
-        lockNow.runId === ownLaunchRunId
-          ? null
-          : describeProfileChangeRefusal(lockNow, game.key, game.name, isRunning)
+      // A switch whose apps main already moved gets the bare save's rule too
+      // (#1166). What is left of it is the id commit (#1132), which main treats
+      // exactly like a bare save: refused only while this game's own sequence
+      // runs, and what it cancels is this game's own controller and its own
+      // handoffs for the leaving slots (`cancelDepartingHandoffs`). Nothing in
+      // it reaches another game, so refusing it for another game's launch or
+      // settle window stopped nothing there and left the new profile's apps
+      // under the old profile's name. A running switch that moved nothing keeps
+      // the running row's rule: refusing it leaves nothing half done, and #987
+      // relies on that. That is an empty diff, and also a switch main ran that
+      // found nothing left to do, so it is judged by what main did, not by
+      // whether main was asked (`movedApps`).
+      //
+      // The lock this switch took itself never refuses: it is held through
+      // main's settle window, so refusing it would refuse every switch that
+      // started an app (#864).
+      //
+      // Bailing here can still leave a switch half applied, when THIS game's
+      // launch began during the refresh. That is the better of the two outcomes
+      // and is chosen deliberately: an unsaved profile whose apps have moved is
+      // visible, recoverable by retrying the switch, and the same shape this
+      // function already produces on a failed switch. The alternative is killing
+      // a launch the user just started, which is #843 itself and gives them a
+      // game that never starts with nothing on screen to explain it.
+      const ownsLock = launchLock.read().runId === ownLaunchRunId
+      const lateRefusal = ownsLock ? null : getLaunchRefusal(isRunning && !movedApps(switchResult))
       if (lateRefusal) {
         notify(lateRefusal, 'warn')
         return
