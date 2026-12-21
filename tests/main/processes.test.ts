@@ -10983,6 +10983,38 @@ test("a refused commit away from a profile with tracking off forgets the switch'
   expect(processNames.has('simhub.exe')).toBe(true)
 })
 
+// Astra on #1176. The commit's publish reconciles synchronously, before its
+// first await, and with no window subscribed that is all it does. The reconcile
+// skips a game whose claim is held, so it only forgets the records of a switch
+// to a profile with tracking off once the claim has ended. `set-active-profile`
+// therefore writes, ends the claim, and only then publishes (pinned in
+// configProfileSwitchHandoff.test.ts); this pins the half that order relies on.
+// No subscriber and no `getRunningApps`, which would reconcile on its own and
+// hide the order.
+test('a commit to a profile with tracking off forgets the records once its claim ends, with no window subscribed (#840)', async () => {
+  const { launchProfileApps, runningProcesses, publishRunningApps } =
+    await loadProcessModulesWithStore(adoptionStore('tracked'))
+  const claim = await import('../../src/main/processes/switchClaim')
+  markExistingPath('C:/Tools/SimHub.exe')
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'], { profileId: 'tracked' })
+  markRunning('C:/Tools/SimHub.exe', '2000')
+  expect(runningProcesses.size).toBe(1)
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+
+  // Published while the claim still holds the game: skipped, and kept.
+  commitStoredProfile('ac', 'quiet')
+  const tooEarly = publishRunningApps('config')
+  expect(runningProcesses.size).toBe(1)
+  await tooEarly
+
+  // The order the commit uses: the claim ends, then the publish.
+  claim.commitProfileSwitch('ac', token)
+  const published = publishRunningApps('config')
+
+  expect(runningProcesses.size).toBe(0)
+  await published
+})
+
 // A switch that never commits (refused, cancelled, failed, or timed out) ends
 // its claim and the scan goes back to the stored profile. Nothing would tell
 // the renderer: the row's own refresh drew the incoming profile, and the next

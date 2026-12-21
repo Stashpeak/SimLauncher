@@ -33,6 +33,8 @@ let state: StateModule
 let switchClaim: SwitchClaimModule
 // The handoffs whose host a cancel killed, by the name the test gave them.
 const killedHosts: string[] = []
+// The games a switch claim held each time the handler under test published.
+const claimedAtPublish: string[][] = []
 let nextHandoffId = 1
 
 interface StoredState {
@@ -72,7 +74,12 @@ async function loadConfigModule(initial: StoredState) {
   switchClaim = await import('../../src/main/processes/switchClaim')
   vi.doMock('../../src/main/migrator', () => ({ migrateProfilesToNamedSets: vi.fn() }))
   vi.doMock('../../src/main/processes', () => ({
-    publishRunningApps: vi.fn(async () => {}),
+    // Records which games a claim still held at each publish. The publish runs
+    // its reconcile synchronously and skips a claimed game, so a commit that
+    // publishes before ending its claim leaves the game's records behind (#840).
+    publishRunningApps: vi.fn(async () => {
+      claimedAtPublish.push([...switchClaim.getProfileSwitchTargets().keys()])
+    }),
     abortActiveLaunches: state.abortActiveLaunches,
     cancelDepartingHandoffs: state.cancelDepartingHandoffs,
     cancelPendingElevatedHandoffs: state.cancelPendingElevatedHandoffs,
@@ -82,6 +89,7 @@ async function loadConfigModule(initial: StoredState) {
     isLaunchActiveForGame: state.isLaunchActiveForGame,
     // Real, so a test can hold a claim and see the commit free it (#987).
     commitProfileSwitch: switchClaim.commitProfileSwitch,
+    getProfileSwitchCommitRefusal: switchClaim.getProfileSwitchCommitRefusal,
     releaseProfileSwitch: switchClaim.releaseProfileSwitch
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
@@ -211,6 +219,7 @@ beforeEach(() => {
   vi.resetModules()
   sendToRenderer.mockClear()
   killedHosts.length = 0
+  claimedAtPublish.length = 0
   returnedStrandedCounts.length = 0
 })
 
@@ -690,9 +699,9 @@ test('set-active-profile refused during a launch replies with the stored set (#8
 // #987 criterion 3, #840: the switch's claim holds the game from the switch's
 // close phase until this commit, because until the commit the store still names
 // the profile being left. Once `set-active-profile` has answered, the store is
-// the truth for that game whatever the answer was, so it ends the claim on
-// every reply: a commit, a refusal while the game launches, and a profile that
-// no longer exists. A refusal that kept the claim would hold the game for the
+// the truth for that game whatever the answer was, so it ends the switch's own
+// claim on every reply: a commit, a refusal while the game launches, and a
+// profile that no longer exists. A refusal that kept the claim would hold the game for the
 // whole backstop while the row has already given up.
 //
 // Only a refusal is an abandoned switch (#840): the running-apps scan judged
@@ -732,6 +741,26 @@ describe('set-active-profile ends the switch claim (#987)', () => {
     expect(abandoned).not.toHaveBeenCalled()
   })
 
+  // Astra on #1176. The commit's publish runs its reconcile synchronously, and
+  // that reconcile skips a game whose claim is held. A commit that published
+  // first and ended its claim afterwards left the game unreconciled: with no
+  // window subscribed, nothing else ran before the next scan, so a switch to a
+  // profile with tracking off kept the records of the profile it left, and a
+  // later Close Apps closed an app of an untracked profile (#591). So the
+  // order is: write, end the claim, publish.
+  test('and has ended it by the time it publishes', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    const token = holdClaim('ac')
+
+    await invoke('set-active-profile', 'ac', 'loud', token)
+
+    expect(storedActiveProfileId('ac')).toBe('loud')
+    expect(claimedAtPublish).toEqual([[]])
+  })
+
   test('when it refuses because the game is launching', async () => {
     await loadConfigModule({
       appPaths: APP_PATHS,
@@ -752,7 +781,7 @@ describe('set-active-profile ends the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    const token = holdClaim('ac')
+    const token = holdClaim('ac', 'deleted')
 
     const reply = await invoke('set-active-profile', 'ac', 'deleted', token)
 
@@ -772,14 +801,138 @@ describe('set-active-profile ends the switch claim (#987)', () => {
 
     expect(switchClaim.isProfileSwitchInFlight('acc')).toBe(true)
   })
+})
 
-  // CodeRabbit on #1176. A row that remounts mid-switch can start a second
-  // switch of the same game once the first one's sequence ended without a
-  // settle window (a switch that only closes apps). The first switch's commit
-  // still arrives afterwards. Ending whatever claim the game held would end
-  // the second switch's, and its apps would run with the scan reading a store
-  // that names neither profile it is moving between (#840).
-  test("but not a newer switch's claim of the same game, committed or refused", async () => {
+// Astra on #1176. The commit used to write first and look at its token
+// afterwards, so the token protected the claim and not the store. Every commit
+// below wrote a profile the game's current switch was not moving to, and the
+// write also cancelled the leaving profile's pending consent prompt (#782).
+//
+// A row that remounts mid-switch can start a second switch of the same game
+// once the first one's sequence ended without a settle window (a switch that
+// only closes apps), and the first one's commit still arrives afterwards
+// (CodeRabbit on #1176). A switch with nothing to move never claims, so its
+// commit carries no token. And a claim can end before its commit arrives: its
+// backstop, its window going away.
+//
+// So a commit is checked before anything is written or cancelled: with a token,
+// it must be the game's current claim, moving to this profile; without one, no
+// claim may hold the game. A refused one is told why, and leaves a newer claim
+// held.
+describe('set-active-profile refuses a commit that is not the current switch (#840)', () => {
+  const owner = { id: 1, once: vi.fn() } as unknown as WebContents
+  const abandoned = vi.fn()
+  const held: [gameKey: string, token: string][] = []
+
+  function holdClaim(gameKey: string, incomingProfileId: string): string {
+    switchClaim.setProfileSwitchAbandonedHandler(abandoned)
+    const token = switchClaim.claimProfileSwitch(gameKey, owner, incomingProfileId)
+    held.push([gameKey, token])
+    return token
+  }
+
+  afterEach(() => {
+    held.splice(0).forEach(([gameKey, token]) => switchClaim.releaseProfileSwitch(gameKey, token))
+    abandoned.mockClear()
+  })
+
+  // Each returns the arguments of the stale commit, after setting up what
+  // makes it stale, and the claim that should still hold the game afterwards.
+  const STALE_COMMITS: [
+    label: string,
+    arrange: () => Promise<{ args: unknown[]; heldFor?: string }>
+  ][] = [
+    [
+      "an older switch's, while a newer switch of the game holds its claim",
+      async () => {
+        const older = holdClaim('ac', 'loud')
+        holdClaim('ac', 'quiet')
+        return { args: ['loud', older], heldFor: 'quiet' }
+      }
+    ],
+    [
+      "an older switch's, after the newer switch committed",
+      async () => {
+        const older = holdClaim('ac', 'loud')
+        const newer = holdClaim('ac', 'quiet')
+        await invoke('set-active-profile', 'ac', 'quiet', newer)
+        return { args: ['loud', older] }
+      }
+    ],
+    [
+      'one with no token, while a switch of the game holds its claim',
+      async () => {
+        holdClaim('ac', 'quiet')
+        return { args: ['loud'], heldFor: 'quiet' }
+      }
+    ],
+    [
+      'one whose claim already ended',
+      async () => {
+        const token = holdClaim('ac', 'loud')
+        switchClaim.releaseProfileSwitch('ac', token)
+        abandoned.mockClear()
+        return { args: ['loud', token] }
+      }
+    ],
+    [
+      'one whose claim is moving to another profile',
+      async () => {
+        const token = holdClaim('ac', 'quiet')
+        return { args: ['loud', token] }
+      }
+    ]
+  ]
+
+  test.each(STALE_COMMITS)(
+    'is refused, writes nothing and cancels nothing: %s',
+    async (_label, arrange) => {
+      await loadConfigModule({
+        appPaths: APP_PATHS,
+        profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+      })
+      pendingHandoff('admin', {
+        gameKey: 'ac',
+        appKey: 'customapp1',
+        appPath: APP_PATHS.customapp1
+      })
+      const { args, heldFor } = await arrange()
+      const storedBefore = structuredClone(storedState.profiles)
+      const noticesBefore = storeChangeNotices().length
+
+      const reply = await invoke('set-active-profile', 'ac', ...args)
+
+      expect(reply).toMatchObject({
+        success: false,
+        reason: 'switch-superseded',
+        error: expect.stringMatching(/\S/),
+        profileSet: storedBefore?.ac
+      })
+      expect(storedState.profiles).toEqual(storedBefore)
+      expect(killedHosts).toEqual([])
+      expect(storeChangeNotices()).toHaveLength(noticesBefore)
+      expect(switchClaim.getProfileSwitchTargets().get('ac')).toBe(heldFor)
+    }
+  )
+
+  // Its own claim, so nothing else will end it: held, it would keep the game
+  // judged by a profile nobody commits until the backstop fires. Ended as an
+  // abandoned switch, so the scan goes back to the stored profile.
+  test('ends its own claim when the claim is moving to another profile', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    const token = holdClaim('ac', 'quiet')
+
+    await invoke('set-active-profile', 'ac', 'loud', token)
+
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+    expect(abandoned).toHaveBeenCalledTimes(1)
+  })
+
+  // Somebody else's claim, or none: nothing to end, and nothing to republish.
+  test('leaves a newer claim held without republishing', async () => {
     await loadConfigModule({
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
@@ -787,31 +940,29 @@ describe('set-active-profile ends the switch claim (#987)', () => {
     const older = holdClaim('ac', 'loud')
     const newer = holdClaim('ac', 'quiet')
 
-    const committed = await invoke('set-active-profile', 'ac', 'loud', older)
-    const refused = await invoke('set-active-profile', 'ac', 'deleted', older)
+    await invoke('set-active-profile', 'ac', 'loud', older)
+    await invoke('set-active-profile', 'ac', 'loud')
 
-    expect(committed).toMatchObject({ success: true })
-    expect(refused).toMatchObject({ success: false, reason: 'profile-missing' })
-    expect(switchClaim.getProfileSwitchTargets().get('ac')).toBe('quiet')
     expect(abandoned).not.toHaveBeenCalled()
-
-    await invoke('set-active-profile', 'ac', 'quiet', newer)
+    expect(claimedAtPublish).toEqual([])
+    const committed = await invoke('set-active-profile', 'ac', 'quiet', newer)
+    expect(committed).toMatchObject({ success: true })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
   })
 
-  // A switch with nothing to move never claims, so its commit carries no
-  // token, and it must not end a claim some other switch holds.
-  test('and a commit with no token ends none', async () => {
+  // Control: a switch that never claimed, with no other switch of the game
+  // running, commits as before.
+  test('control: a commit with no token commits while nothing holds the game', async () => {
     await loadConfigModule({
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    holdClaim('ac')
+    holdClaim('acc', 'other')
 
     const reply = await invoke('set-active-profile', 'ac', 'loud')
 
     expect(reply).toMatchObject({ success: true })
-    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(true)
+    expect(storedActiveProfileId('ac')).toBe('loud')
   })
 })
 

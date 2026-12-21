@@ -1,10 +1,11 @@
 import type { WebContents } from 'electron'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 type MockIpcHandler = (...args: unknown[]) => Promise<unknown>
 
 const launchProfileApps = vi.fn()
 const killProfileApps = vi.fn()
+const killLaunchedApps = vi.fn()
 const readRunningProcessNames = vi.fn()
 const buildActiveProfileLaunchEntries = vi.fn()
 const buildNamedProfileLaunchEntries = vi.fn()
@@ -80,7 +81,7 @@ async function loadLaunchHandlers() {
   const processesMock = {
     launchProfileApps,
     killProfileApps,
-    killLaunchedApps: vi.fn(),
+    killLaunchedApps,
     readRunningProcessNames,
     // A COPY of the name-only half of the real helper, plus `collidingPaths` as
     // the path dimension. This suite mocks the module that owns the #674
@@ -120,7 +121,9 @@ async function loadLaunchHandlers() {
     // Real, so a test can see the switch's claim held and released (#987).
     claimProfileSwitch: switchClaimModule.claimProfileSwitch,
     armProfileSwitchBackstop: switchClaimModule.armProfileSwitchBackstop,
-    releaseProfileSwitch: switchClaimModule.releaseProfileSwitch
+    releaseProfileSwitch: switchClaimModule.releaseProfileSwitch,
+    // Real, so Launch is refused by the claim a test actually holds (#840).
+    getProfileSwitchLaunchRefusal: switchClaimModule.getProfileSwitchLaunchRefusal
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -1788,4 +1791,66 @@ test('the backstop releases an abandoned claim 60 s after the reply, however lon
 
   vi.advanceTimersByTime(1)
   expect(claim.isProfileSwitchInFlight('iracing')).toBe(false)
+})
+
+// Astra on #1176. Between a switch's reply and its commit the row waits for its
+// running-apps refresh, and a Launch clicked there used to start the profile
+// the store still names, the one being left, while main judged the game by the
+// incoming one (#840). The row's own guard is renderer state a remount resets,
+// and a switch that only closes apps arms no settle window, so main refuses
+// Launch and Relaunch missing apps for a game whose claim is held.
+describe('while a switch holds its claim on the game (#840)', () => {
+  test.each(['launch-profile', 'relaunch-missing-profile'])(
+    '%s is refused and starts nothing',
+    async (channel) => {
+      const handlers = await loadLaunchHandlers()
+      const claim = await claimModule()
+      buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY, SIMHUB_ENTRY])
+      claim.claimProfileSwitch('iracing', sender as unknown as WebContents, 'p-to')
+
+      const reply = await handlers[channel](event, 'iracing')
+
+      expect(reply).toEqual({ success: false, error: expect.stringMatching(/switch/i) })
+      expect(registerActiveLaunch).not.toHaveBeenCalled()
+      expect(launchProfileApps).not.toHaveBeenCalled()
+      expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+    }
+  )
+
+  test.each(['launch-profile', 'relaunch-missing-profile'])(
+    "another game's %s goes ahead",
+    async (channel) => {
+      const handlers = await loadLaunchHandlers()
+      const claim = await claimModule()
+      buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY, SIMHUB_ENTRY])
+      claim.claimProfileSwitch('ac', sender as unknown as WebContents, 'p-to')
+
+      await handlers[channel](event, 'iracing')
+
+      expect(launchProfileApps).toHaveBeenCalled()
+    }
+  )
+
+  // Close Apps is how the user stops a switch, so it is never refused.
+  test('Close Apps still closes the game', async () => {
+    const handlers = await loadLaunchHandlers()
+    const claim = await claimModule()
+    claim.claimProfileSwitch('iracing', sender as unknown as WebContents, 'p-to')
+
+    await handlers['kill-launched-apps'](event, 'iracing')
+
+    expect(killLaunchedApps).toHaveBeenCalledWith('iracing')
+  })
+
+  test('Launch goes ahead once the claim has ended', async () => {
+    const handlers = await loadLaunchHandlers()
+    const claim = await claimModule()
+    buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY, SIMHUB_ENTRY])
+    const token = claim.claimProfileSwitch('iracing', sender as unknown as WebContents, 'p-to')
+    claim.commitProfileSwitch('iracing', token)
+
+    await handlers['launch-profile'](event, 'iracing')
+
+    expect(launchProfileApps).toHaveBeenCalled()
+  })
 })

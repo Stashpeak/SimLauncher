@@ -196,6 +196,18 @@ async function clickLaunch(): Promise<void> {
   })
 }
 
+/**
+ * A launch of this game that the row's own button did not start: a row that
+ * remounted mid-switch, whose switch flag starts false. The button itself is
+ * shut for the whole switch (#840), so it can no longer be the competitor the
+ * #864 cases below race against. Takes the lock the way the button does.
+ */
+async function launchFromOutsideTheRow(): Promise<void> {
+  await act(async () => {
+    void lock!.run(GAME.key, () => launchProfileMock(GAME.key))
+  })
+}
+
 async function clickProfile(name: string): Promise<void> {
   // The menu is portalled out of the row (#884; into #root, or body when the
   // test mounts none), so it is outside `container`.
@@ -297,7 +309,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     // Only NOW does a launch begin, which the parked closure cannot see.
-    await clickLaunch()
+    await launchFromOutsideTheRow()
 
     await act(async () => {
       settleProfileRead?.(PROFILE_SET)
@@ -337,7 +349,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     await clickProfile('Race')
     expect(setActiveProfileMock).not.toHaveBeenCalled()
 
-    await clickLaunch()
+    await launchFromOutsideTheRow()
 
     // Empty on both sides, which is what skips switchProfileApps and with it
     // main's refusal.
@@ -422,7 +434,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     expect(setActiveProfileMock).not.toHaveBeenCalled()
 
     // A competing launch takes a NEW lock in that window.
-    await clickLaunch()
+    await launchFromOutsideTheRow()
 
     await act(async () => {
       settleRefresh?.()
@@ -479,7 +491,7 @@ describe('a profile switch cannot reach the store while a launch is in flight (#
     await act(async () => {
       vi.advanceTimersByTime(SETTLE_MS)
     })
-    await clickLaunch()
+    await launchFromOutsideTheRow()
 
     await act(async () => {
       settleRefresh?.()
@@ -1035,6 +1047,37 @@ describe('the row gives back the switch claim on every exit that does not commit
     expect(setActiveProfileMock).toHaveBeenCalledWith('race', CLAIM)
   })
 
+  // Same window, plain Launch (Astra on #1176): it would start the profile the
+  // store still names, the one being left. Main refuses it too, while the claim
+  // holds the game; this is the row not asking.
+  test('Launch does nothing between the switch and its commit', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    let settleRefresh: (() => void) | undefined
+    onRunningStateRefreshMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleRefresh = () => resolve()
+        })
+    )
+    await confirmClosingSwitch()
+    expect(lock!.read()).toMatchObject({ phase: 'idle' })
+
+    await clickLaunch()
+    await act(async () => {
+      settleRefresh?.()
+    })
+    await settle()
+
+    expect(launchProfileMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race', CLAIM)
+  })
+
   // Close Apps during the switch: nothing commits, so the claim goes back.
   test('a cancelled switch releases the switch claim', async () => {
     switchProfileAppsMock.mockResolvedValue({
@@ -1121,6 +1164,37 @@ describe('the row gives back the switch claim on every exit that does not commit
     // (CodeRabbit on #1176).
     expect(setActiveProfileMock).toHaveBeenCalledWith('race', CLAIM)
     expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
+  })
+
+  // A commit main refuses because it is not the game's current switch (#840)
+  // says main's sentence, the same way a refusal during a launch does, and
+  // never "Switched to".
+  test('a commit main refuses as superseded says why', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    setActiveProfileMock.mockResolvedValue({
+      success: false,
+      reason: 'switch-superseded',
+      error: 'Another profile switch of this game is running.',
+      profileSet: PROFILE_SET
+    })
+
+    await confirmClosingSwitch()
+
+    expect(notifyMock).toHaveBeenCalledWith(
+      'Another profile switch of this game is running.',
+      'warn'
+    )
+    expect(notifyMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('Switched to'),
+      expect.anything(),
+      expect.anything()
+    )
   })
 
   // Measured for the handoff's NOT VERIFIED item: an empty diff never calls
