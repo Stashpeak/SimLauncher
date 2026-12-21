@@ -1,0 +1,102 @@
+name: Flake repro 1159
+
+# TEMPORARY diagnostic for #1159. Runs the process-enumeration tests many times,
+# in file order, shuffled and inside the full suite, and reports every
+# child_process call that a module instance loaded by an EARLIER test makes
+# ("[1159-LEAK]" lines, emitted only with SIMLAUNCHER_DIAG_1159=1).
+# Remove before the pull request is merged.
+on:
+  push:
+    branches:
+      - test/1159-flaky-process-enum
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: file-order, shard: 1, iterations: 25 }
+          - { mode: file-order, shard: 2, iterations: 25 }
+          - { mode: file-shuffle, shard: 1, iterations: 25 }
+          - { mode: file-shuffle, shard: 2, iterations: 25 }
+          - { mode: file-shuffle, shard: 3, iterations: 25 }
+          - { mode: file-shuffle, shard: 4, iterations: 25 }
+          - { mode: suite, shard: 1, iterations: 8 }
+          - { mode: suite, shard: 2, iterations: 8 }
+          - { mode: suite, shard: 3, iterations: 8 }
+          - { mode: enum-win, shard: 1, iterations: 30 }
+          - { mode: enum-win-churn, shard: 1, iterations: 30 }
+    env:
+      SIMLAUNCHER_DIAG_1159: '1'
+      NO_COLOR: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Who else is node.exe on this runner
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='Runner.Worker.exe' OR Name='Runner.Listener.exe'" |
+            Select-Object Name, ProcessId, SessionId, ExecutablePath | Format-Table -AutoSize | Out-String -Width 300
+
+      - name: Repeat
+        shell: bash
+        run: |
+          mkdir -p out
+          fails=0
+          if [ "${{ matrix.mode }}" = "enum-win-churn" ]; then
+            # Short-lived node.exe processes, the shape tests/ci/mainModule.test.ts
+            # produces with spawnSync(process.execPath) while the suite runs.
+            ( while true; do node -e "0"; done ) &
+            churn=$!
+          fi
+          for i in $(seq 1 ${{ matrix.iterations }}); do
+            seed=$(( (RANDOM << 15) | RANDOM ))
+            case "${{ matrix.mode }}" in
+              file-order) cmd="npx vitest run --project main tests/main/processes.test.ts" ;;
+              file-shuffle) cmd="npx vitest run --project main tests/main/processes.test.ts --sequence.shuffle --sequence.seed=$seed" ;;
+              suite) cmd="npx vitest run" ;;
+              enum-win|enum-win-churn) cmd="npx vitest run --project main tests/main/processEnumeration.win.test.ts" ;;
+            esac
+            echo "::group::iteration $i ($cmd)"
+            if $cmd > "out/run-$i.txt" 2>&1; then rc=0; else rc=$?; fails=$((fails + 1)); fi
+            echo "exit $rc"
+            grep -E "FAIL|AssertionError|Tests +[0-9]|\[1159-LEAK\]" "out/run-$i.txt" | cut -c1-600 || true
+            echo "::endgroup::"
+          done
+          if [ -n "${churn:-}" ]; then kill $churn || true; fi
+          leaks=$(cat out/*.txt | grep -c "\[1159-LEAK\]" || true)
+          enum_leaks=$(cat out/*.txt | grep "\[1159-LEAK\]" | grep -c '"enumeration":true' || true)
+          target=$(cat out/*.txt | grep -c "FAIL .*a close with nothing surviving runs no enumeration" || true)
+          samename=$(cat out/*.txt | grep -c "FAIL .*a same-named process at another path is not running" || true)
+          {
+            echo "### ${{ matrix.mode }} shard ${{ matrix.shard }}"
+            echo "- iterations: ${{ matrix.iterations }}, failed iterations: $fails"
+            echo "- cross-test calls: $leaks, of which enumerations: $enum_leaks"
+            echo "- 'nothing surviving' failures: $target"
+            echo "- 'same-named process' failures: $samename"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload outputs
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ matrix.mode }}-${{ matrix.shard }}
+          path: out/

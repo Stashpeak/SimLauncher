@@ -177,9 +177,10 @@ describeWindows('findProcessesByName against the real PowerShell host (#674)', (
       const { instances, succeeded } = await findProcessesByName([self])
 
       expect(succeeded).toBe(true)
-      expect(resolveConfiguredPathState(instances, `C:/SimLauncher-No-Such-Dir/${self}`)).toBe(
-        'not-running'
-      )
+      expect(
+        resolveConfiguredPathState(instances, `C:/SimLauncher-No-Such-Dir/${self}`),
+        `instances: ${JSON.stringify(instances)}`
+      ).toBe('not-running')
     },
     TIMEOUT_MS
   )
