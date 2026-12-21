@@ -42,11 +42,12 @@ const onRunningStateRefreshMock = vi.fn()
 // The row's half of main's switch claim (#987): every exit that does not reach
 // the commit gives the claim back through this.
 const releaseProfileSwitchMock = vi.fn().mockResolvedValue(undefined)
+const relaunchMissingProfileMock = vi.fn()
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: (...args: unknown[]) => launchProfileMock(...args),
   killLaunchedApps: vi.fn(),
-  relaunchMissingProfile: vi.fn(),
+  relaunchMissingProfile: (...args: unknown[]) => relaunchMissingProfileMock(...args),
   getProfileSwitchDiff: (...args: unknown[]) => getProfileSwitchDiffMock(...args),
   switchProfileApps: (...args: unknown[]) => switchProfileAppsMock(...args),
   releaseProfileSwitch: (...args: unknown[]) => releaseProfileSwitchMock(...args)
@@ -992,6 +993,46 @@ describe('the row gives back the switch claim on every exit that does not commit
     expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
     expect(releaseProfileSwitchMock).toHaveBeenCalledTimes(1)
     expect(releaseProfileSwitchMock).toHaveBeenCalledWith(GAME.key, CLAIM)
+  })
+
+  // Relaunch missing apps starts the STORED profile's missing entries, and
+  // until the commit the store names the profile being left. A switch that
+  // only closed apps arms no settle window, so between its reply and its
+  // commit the lock is free: Relaunch then restarted the apps the switch had
+  // just closed, and a commit landing while it ran was refused (launch-active),
+  // leaving a half switch. The row's own switch now turns it away.
+  test('Relaunch missing apps does nothing between the switch and its commit', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    let settleRefresh: (() => void) | undefined
+    onRunningStateRefreshMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleRefresh = () => resolve()
+        })
+    )
+    await confirmClosingSwitch()
+    expect(lock!.read()).toMatchObject({ phase: 'idle' })
+
+    const relaunch = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="Relaunch missing apps for ${GAME.name}"]`
+    )
+    expect(relaunch).not.toBeNull()
+    await act(async () => {
+      relaunch!.click()
+    })
+    await act(async () => {
+      settleRefresh?.()
+    })
+    await settle()
+
+    expect(relaunchMissingProfileMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race', CLAIM)
   })
 
   // Close Apps during the switch: nothing commits, so the claim goes back.

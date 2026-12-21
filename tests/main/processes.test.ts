@@ -10957,6 +10957,32 @@ test("a switch away from a profile with tracking off keeps its records through t
   expect(refreshed).toContain('C:/Tools/SimHub.exe')
 })
 
+// Documented, not fixed: the same switch with its commit refused. The claim
+// ends, the abandon publish reconciles against the store, which still names
+// the profile with tracking off, and the records the switch just made are
+// forgotten. Forgotten, never closed: the apps keep running, untracked, which
+// is what a refused switch leaves on main today too, since the outgoing
+// profile stays active and follows nothing it did not launch (#591).
+test("a refused commit away from a profile with tracking off forgets the switch's records, and closes nothing (#840)", async () => {
+  const { launchProfileApps, runningProcesses } = await loadProcessModulesWithStore(
+    adoptionStore('quiet')
+  )
+  const claim = await import('../../src/main/processes/switchClaim')
+  markExistingPath('C:/Tools/SimHub.exe')
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'tracked')
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'], { profileId: 'tracked' })
+  markRunning('C:/Tools/SimHub.exe', '2000')
+  expect(runningProcesses.size).toBe(1)
+  const killCallsBefore = execFileCalls.filter((call) => call.command === 'taskkill').length
+
+  // What `set-active-profile` does with a refusal.
+  claim.releaseProfileSwitch('ac', token)
+
+  expect(runningProcesses.size).toBe(0)
+  expect(execFileCalls.filter((call) => call.command === 'taskkill')).toHaveLength(killCallsBefore)
+  expect(processNames.has('simhub.exe')).toBe(true)
+})
+
 // A switch that never commits (refused, cancelled, failed, or timed out) ends
 // its claim and the scan goes back to the stored profile. Nothing would tell
 // the renderer: the row's own refresh drew the incoming profile, and the next
