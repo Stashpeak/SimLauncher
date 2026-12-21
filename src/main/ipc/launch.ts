@@ -24,6 +24,7 @@ import {
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs,
   getMainLaunchState,
+  getProfileSwitchLaunchRefusal,
   getRunningApps,
   hasOtherActiveLaunchControllers,
   isAnyLaunchActive,
@@ -150,7 +151,9 @@ function describeStartPhase(result: LaunchResult) {
 
 export function registerLaunchHandlers(): void {
   handleWithSettleWindow('launch-profile', async (event, gameKey: string) => {
-    const validationError = validateGameKey(gameKey)
+    // Not while this game's switch waits for its commit (#840): the store still
+    // names the profile being left. Other games launch as before.
+    const validationError = validateGameKey(gameKey) ?? getProfileSwitchLaunchRefusal(gameKey)
     if (validationError) {
       return validationError
     }
@@ -168,7 +171,8 @@ export function registerLaunchHandlers(): void {
   // are not currently running. Useful after a crash or manual close of a single
   // companion app without wanting to restart the entire profile.
   handleWithSettleWindow('relaunch-missing-profile', async (event, gameKey: string) => {
-    const validationError = validateGameKey(gameKey)
+    // Same as Launch above (#840).
+    const validationError = validateGameKey(gameKey) ?? getProfileSwitchLaunchRefusal(gameKey)
     if (validationError) {
       return validationError
     }

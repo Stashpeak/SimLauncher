@@ -21,7 +21,9 @@ import { setSwitchingGames } from './launchState'
  * sequence ends. Its token rides on every reply from there on. The row gives it
  * back on any exit that does not reach the commit (`release-profile-switch`),
  * and `set-active-profile` ends it in main whatever it answers. Both name the
- * claim by its token, so neither can end a newer switch of the same game.
+ * claim by its token, so neither can end a newer switch of the same game, and
+ * a commit that is not the game's current switch writes nothing
+ * (`getProfileSwitchCommitRefusal`).
  *
  * A claim that ends WITHOUT a commit calls the abandoned handler, which the
  * running-apps module sets to a forced publish. The scan goes back to the
@@ -177,6 +179,57 @@ export function releaseProfileSwitch(gameKey: string, token: string): void {
  */
 export function commitProfileSwitch(gameKey: string, token: string): void {
   endClaim(gameKey, token)
+}
+
+// For the row's toast: the switch it started is not the one main is holding.
+const SWITCH_TAKEN_OVER_ERROR =
+  'Another profile switch of this game is running, so this one did not change the profile.'
+const SWITCH_ENDED_ERROR =
+  'This profile switch had already ended, so it did not change the profile. Try again.'
+const SWITCH_OTHER_TARGET_ERROR =
+  'This profile switch was started for another profile, so it did not change the profile.'
+
+/**
+ * Why `set-active-profile` must not write this commit, or `undefined` when it
+ * may. Asked before anything is written or cancelled (Astra on #1176): the
+ * token used to protect only the claim, so an older switch's commit, or one
+ * whose claim had ended, still wrote the store and cancelled the leaving
+ * profile's pending consent prompt, under a newer switch of the same game.
+ *
+ * With a token, the commit has to be the game's current claim and move to the
+ * profile that claim names. Without one (a switch with nothing to move never
+ * claims), no claim may hold the game. Which claim to end after a refusal is
+ * still the token's to say: only one still current is ended.
+ */
+export function getProfileSwitchCommitRefusal(
+  gameKey: string,
+  token: string | undefined,
+  profileId: string
+): string | undefined {
+  const claim = claims.get(gameKey)
+  if (!claim) return token === undefined ? undefined : SWITCH_ENDED_ERROR
+  if (claim.token !== token) return SWITCH_TAKEN_OVER_ERROR
+  return claim.incomingProfileId === profileId ? undefined : SWITCH_OTHER_TARGET_ERROR
+}
+
+/**
+ * The refusal for Launch and Relaunch missing apps while `gameKey`'s switch is
+ * held, or `undefined` (Astra on #1176). Between the switch's reply and its
+ * commit the store still names the profile being left, so either would start
+ * that profile's apps while the scan judges the game by the incoming one. The
+ * row turns both away too, but its flag is renderer state a remount resets, and
+ * a switch that only closes apps arms no settle window. Close Apps is not
+ * asked: it is how the user stops a switch.
+ */
+export function getProfileSwitchLaunchRefusal(
+  gameKey: string
+): { success: false; error: string } | undefined {
+  return claims.has(gameKey)
+    ? {
+        success: false,
+        error: 'A profile switch is still finishing for this game. Try again in a moment.'
+      }
+    : undefined
 }
 
 /**

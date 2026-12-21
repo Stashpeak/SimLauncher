@@ -7,7 +7,7 @@
   ],
   "thresholdCodeLines": 300,
   "budgets": {
-    "src/main/ipc/config.ts": 441,
+    "src/main/ipc/config.ts": 456,
     "src/main/processes/kill.ts": 630,
     "src/main/processes/running.ts": 535,
     "src/main/processes/spawn.ts": 796,
@@ -15,7 +15,7 @@
     "src/main/store.ts": 668,
     "src/main/window.ts": 311,
     "src/renderer/src/App.tsx": 405,
-    "src/renderer/src/components/game-list/GameRow.tsx": 542,
+    "src/renderer/src/components/game-list/GameRow.tsx": 543,
     "src/renderer/src/components/settings/SettingsContext.tsx": 496,
     "src/renderer/src/hooks/useProfileEditor.tsx": 667
   },

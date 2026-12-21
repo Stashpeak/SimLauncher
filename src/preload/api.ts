@@ -77,12 +77,16 @@ export type SaveProfileResult = { success: true } | ProfileWriteLaunchActive | u
  * as stored after the call, written or not, so the renderer can redraw from it
  * without a second read. It is absent only when the game has no stored set.
  * 'profile-missing': the profile is no longer in the stored set, so nothing was
- * written. `strandedConsentPrompts` is returned to the caller instead of pushed
- * to the toast layer, so the switch can say it in its own toast (#879).
+ * written. 'switch-superseded': the commit is not the game's current switch (a
+ * newer switch took over, its claim ended, or it names another profile), so
+ * nothing was written; `error` is a sentence for the user (#840).
+ * `strandedConsentPrompts` is returned to the caller instead of pushed to the
+ * toast layer, so the switch can say it in its own toast (#879).
  */
 export type SetActiveProfileResult =
   | { success: true; profileSet: unknown; strandedConsentPrompts?: number }
   | (ProfileWriteLaunchActive & { profileSet: unknown })
+  | { success: false; reason: 'switch-superseded'; error: string; profileSet?: unknown }
   | { success: false; reason: 'profile-missing'; profileSet?: unknown }
 
 export interface MigrationFlags {

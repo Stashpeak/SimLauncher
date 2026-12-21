@@ -481,14 +481,14 @@ export function GameRow({
         setActiveProfile(nextProfile.id, ...claim)
       )
       // Refused: this game is launching after all (main's check, which a reset
-      // renderer lock cannot get past), or the profile was deleted meanwhile.
-      // Nothing was written, so no "Switched to", and a pending "+" profile is
-      // still pending.
+      // renderer lock cannot get past), the profile was deleted meanwhile, or
+      // this is not the switch main holds for the game (#840). Nothing was
+      // written, so no "Switched to", and a pending "+" profile is still pending.
       if (!committed.success) {
         notify(
-          committed.reason === 'launch-active'
-            ? committed.error
-            : `${nextProfile.name} no longer exists.`,
+          committed.reason === 'profile-missing'
+            ? `${nextProfile.name} no longer exists.`
+            : committed.error,
           'warn'
         )
         return
@@ -557,6 +557,11 @@ export function GameRow({
   const handleLaunchRequest = useRef<(() => void) | null>(null)
 
   const handleLaunch = async () => {
+    // Not between this row's switch and its commit, from the button or the
+    // editor's: the store still names the profile being left (#840), and the
+    // lock this launch takes would make the commit refuse, leaving a half
+    // switch. Main refuses it too, for a row that remounted mid-switch.
+    if (switchInFlightRef.current) return
     if (isActive && handleLaunchRequest.current) {
       handleLaunchRequest.current()
       return
