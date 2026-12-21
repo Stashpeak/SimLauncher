@@ -40,6 +40,7 @@ import {
   commitProfileSwitch,
   getProfileSwitchCommitRefusal,
   isLaunchActiveForGame,
+  isProfileSwitchInFlight,
   publishRunningApps,
   releaseProfileSwitch
 } from '../processes'
@@ -299,6 +300,8 @@ function keepStoredActiveProfileIds(incoming: Record<string, StoredProfileSet>):
 // shows it as is, the editor's save and delete put what did not happen first.
 const LAUNCH_ACTIVE_PROFILE_ERROR =
   'The game is still launching, so its profile cannot change yet. Try again when it finishes.'
+const SWITCH_ACTIVE_PROFILE_ERROR =
+  "This game's profile switch is still finishing, so its active profile cannot change yet. Try again in a moment."
 
 type ProfileCommit = { success: true } | { success: false; reason: 'launch-active'; error: string }
 
@@ -661,6 +664,18 @@ export function registerConfigHandlers(): void {
     if (typeof gameKey !== 'string' || !gameKey) return
     const sanitizedProfileSet = getSanitizedProfileSet(gameKey, profileSet)
     if (!sanitizedProfileSet) return
+    // While a switch's claim holds the game, nothing else changes its active
+    // profile (Astra on #1176): the switch's commit lands afterwards and would
+    // overwrite the choice, as it did for a profile created and made active,
+    // or deleted with another put in its place, in a row that remounted
+    // mid-switch. An edit or a rename keeps the active id and goes through.
+    if (isProfileSwitchInFlight(gameKey)) {
+      const stored = getStoredProfiles()[gameKey]
+      const storedActiveId = isStoredProfileSet(stored) ? stored.activeProfileId : undefined
+      if (sanitizedProfileSet.activeProfileId !== storedActiveId) {
+        return { success: false, reason: 'switch-active', error: SWITCH_ACTIVE_PROFILE_ERROR }
+      }
+    }
     return commitProfileSet(gameKey, sanitizedProfileSet)
   })
 
@@ -688,10 +703,10 @@ export function registerConfigHandlers(): void {
       // and the store kept the old one. Synchronous with the answer, so nothing
       // in main sees the claim and the store disagree.
       //
-      // Only the claim this commit's switch took, named by its token. A row
-      // that remounted mid-switch can start a second switch of the same game,
-      // and the first one's commit must not end that one's claim. A commit
-      // with no token (a switch with nothing to move never claims) ends none.
+      // Only the claim this commit's switch took, named by its token: a commit
+      // that arrives after its claim ended and a newer switch claimed the game
+      // must not end that one's claim. A commit with no token (a switch with
+      // nothing to move never claims) ends none.
       if (!reply.success && token !== undefined) releaseProfileSwitch(gameKey, token)
       return reply
     }

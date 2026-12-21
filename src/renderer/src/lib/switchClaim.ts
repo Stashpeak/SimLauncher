@@ -7,7 +7,7 @@ import { releaseProfileSwitch } from './electron'
  * the profile being left as the active one meanwhile (#840), and the claim's
  * token rides on `switch-profile-apps`' reply. The commit sends it with
  * `set-active-profile`, and main ends that claim whatever it answers: only that
- * one, so the commit of a switch whose row remounted cannot end a newer switch
+ * one, so a commit that arrives after its claim ended cannot end a newer switch
  * of the same game (#840). Every other way out of the switch has to give it
  * back, or main holds the game until its 60 s backstop: a late refusal, a
  * cancel, a refusal before the close phase, a thrown error, and a commit that

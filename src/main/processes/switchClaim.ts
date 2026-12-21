@@ -64,11 +64,11 @@ interface ProfileSwitchClaim {
   backstop?: ReturnType<typeof setTimeout>
 }
 
-// One claim per game. A second switch of the same game before the first one
-// committed is turned away by the row (`switchInFlightRef`) and by main's
-// launch gate while the first one runs, so a replacement only happens after a
-// row lost its claim; the newer claim then wins and the older token frees
-// nothing.
+// One claim per game, and while it is held nothing else moves that game: main
+// refuses a second switch, a Launch, Relaunch missing apps
+// (`getProfileSwitchLaunchRefusal`) and a save that changes its active profile
+// (Astra on #1176). The scan only VIEWS the game by the incoming profile; it
+// writes no bookkeeping by it.
 const claims = new Map<string, ProfileSwitchClaim>()
 // Owners whose `destroyed` is already watched. One listener per window for its
 // whole life, not one per switch, so a player switching all evening does not
@@ -108,7 +108,10 @@ export function claimProfileSwitch(
   owner: ClaimOwner,
   incomingProfileId: string
 ): string {
-  // Replaced, not abandoned: the game is still mid-switch, under the new claim.
+  // Not reachable through IPC: `switch-profile-apps` refuses a game whose claim
+  // is held before it gets here. Kept so a direct caller cannot leave the old
+  // claim's backstop timer running; the claim tests use it to stand in for a
+  // claim that ended and a newer switch that claimed the game afterwards.
   const previous = claims.get(gameKey)
   if (previous) dropClaim(gameKey, previous)
 
@@ -151,10 +154,10 @@ export function armProfileSwitchBackstop(gameKey: string, token: string): void {
 
 /**
  * End the claim `token` names, if it is still `gameKey`'s. Only that one, on
- * every path: a commit or a release from an older switch of the same game,
- * whose row remounted while it ran, must not free the newer switch that
- * replaced it, or the newer switch's apps would run while nothing tells the
- * scan the store is about to change (#840).
+ * every path: a commit or a release that arrives after its own claim ended (the
+ * backstop, a row that remounted) and a newer switch claimed the game must not
+ * free that newer switch, or its apps would run while nothing tells the scan
+ * the store is about to change (#840).
  */
 function endClaim(gameKey: string, token: string): boolean {
   const claim = claims.get(gameKey)
@@ -213,13 +216,17 @@ export function getProfileSwitchCommitRefusal(
 }
 
 /**
- * The refusal for Launch and Relaunch missing apps while `gameKey`'s switch is
- * held, or `undefined` (Astra on #1176). Between the switch's reply and its
- * commit the store still names the profile being left, so either would start
- * that profile's apps while the scan judges the game by the incoming one. The
- * row turns both away too, but its flag is renderer state a remount resets, and
- * a switch that only closes apps arms no settle window. Close Apps is not
- * asked: it is how the user stops a switch.
+ * The refusal for a profile switch, a Launch and Relaunch missing apps while
+ * `gameKey`'s switch is held, or `undefined` (Astra on #1176). Asked before
+ * anything is closed or started. Between the switch's reply and its commit the
+ * store still names the profile being left, so a launch would start that
+ * profile's apps while the scan judges the game by the incoming one, and a
+ * second switch would plan against the profile being left, so the first
+ * switch's apps would keep running beside its own. The row turns these away
+ * too, but its flag is renderer state a remount resets, and a switch that only
+ * closes apps arms no settle window. The cost: a renderer that reloads
+ * mid-switch keeps its window, so its claim holds the game until the backstop.
+ * Close Apps is not asked: it is how the user stops a switch.
  */
 export function getProfileSwitchLaunchRefusal(
   gameKey: string
@@ -227,7 +234,7 @@ export function getProfileSwitchLaunchRefusal(
   return claims.has(gameKey)
     ? {
         success: false,
-        error: 'A profile switch is still finishing for this game. Try again in a moment.'
+        error: "This game's last profile switch is still finishing. Try again in a moment."
       }
     : undefined
 }

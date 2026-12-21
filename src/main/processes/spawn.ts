@@ -236,7 +236,8 @@ export function describeLaunchGate(now = Date.now()) {
   return {
     sequencesRunning: Array.from(activeLaunches),
     postLaunchBlockRemainingMs: getLaunchSettleRemainingMs(now),
-    // Not part of what a Launch click is refused on, but of `isLaunchLockBusy`.
+    // A Launch click on a game with a claim here is refused (#840), and any
+    // claim makes `isLaunchLockBusy` busy.
     profileSwitchClaims: describeProfileSwitchClaims(now),
     launchRunId,
     lateElevatedOutcomes: Array.from(lateElevatedOutcomes, ([handoffId, outcome]) => ({

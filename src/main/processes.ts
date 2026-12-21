@@ -32,6 +32,7 @@ export {
   commitProfileSwitch,
   getProfileSwitchCommitRefusal,
   getProfileSwitchLaunchRefusal,
+  isProfileSwitchInFlight,
   releaseProfileSwitch
 } from './processes/switchClaim'
 export { readRunningProcessNames, invalidateProcessNameCache } from './processes/tasklist'

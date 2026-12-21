@@ -276,7 +276,9 @@ export function registerLaunchHandlers(): void {
       // sends none (#879, decision 6).
       confirmedEntryIds: unknown = []
     ) => {
-      const validationError = validateGameKey(gameKey)
+      // Not while this game's last switch waits for its commit (#840): this one
+      // would plan against the profile that switch is leaving.
+      const validationError = validateGameKey(gameKey) ?? getProfileSwitchLaunchRefusal(gameKey)
       if (validationError) {
         return validationError
       }

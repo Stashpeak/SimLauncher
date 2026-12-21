@@ -126,8 +126,9 @@ export function usePendingNewProfile({
       profiles: [...baseProfiles, newProfile]
     }
 
-    // A copy of the active profile enables what it does, so main has no reason
-    // to refuse this (#843). Handled anyway: nothing was created.
+    // A copy of the active profile enables what it does, so a launch gives main
+    // no reason to refuse this (#843). A profile switch still finishing does
+    // (#840), and either way nothing was created.
     const created = await saveProfileSet(updatedProfileSet)
     if (created?.success === false) {
       notify(created.error, 'warn')

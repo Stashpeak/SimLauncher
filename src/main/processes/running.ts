@@ -567,7 +567,12 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
         return
       }
 
-      const profile = scanProfileOf(entry.gameKey)
+      // The STORED profile, not the scan's view of a held switch (Astra on
+      // #1176): this pass rewrites the handoff, and judged by an incoming
+      // profile that lists fewer secondaries, a handoff moving on looked like
+      // the game closing. The record was deleted, and abandoning the switch
+      // could not bring it back.
+      const profile = getActiveStoredProfile(profiles[entry.gameKey])
       const secondaries = Array.isArray(profile?.trackedProcessPaths)
         ? profile.trackedProcessPaths.filter((candidate) => isTrackableSecondaryExe(candidate))
         : []

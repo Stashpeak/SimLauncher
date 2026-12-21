@@ -68,9 +68,16 @@ export interface ProfileWriteLaunchActive {
 /**
  * Result of a 'save-profile' call (#843). `undefined` means main dropped a
  * malformed set without writing, which callers treat as before: as a write that
- * went through, since there is nothing to tell the user.
+ * went through, since there is nothing to tell the user. 'switch-active': the
+ * save would change the active profile while the game's profile switch is
+ * still finishing, so nothing was written; `error` is a sentence for the user
+ * (#840).
  */
-export type SaveProfileResult = { success: true } | ProfileWriteLaunchActive | undefined
+export type SaveProfileResult =
+  | { success: true }
+  | ProfileWriteLaunchActive
+  | { success: false; reason: 'switch-active'; error: string }
+  | undefined
 
 /**
  * Result of a 'set-active-profile' call (#843). `profileSet` is the game's set
