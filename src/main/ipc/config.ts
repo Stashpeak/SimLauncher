@@ -40,7 +40,7 @@ import {
   commitProfileSwitch,
   getProfileSwitchCommitRefusal,
   isLaunchActiveForGame,
-  isProfileSwitchInFlight,
+  isProfileSwitchActive,
   publishRunningApps,
   releaseProfileSwitch
 } from '../processes'
@@ -664,12 +664,14 @@ export function registerConfigHandlers(): void {
     if (typeof gameKey !== 'string' || !gameKey) return
     const sanitizedProfileSet = getSanitizedProfileSet(gameKey, profileSet)
     if (!sanitizedProfileSet) return
-    // While a switch's claim holds the game, nothing else changes its active
-    // profile (Astra on #1176): the switch's commit lands afterwards and would
-    // overwrite the choice, as it did for a profile created and made active,
-    // or deleted with another put in its place, in a row that remounted
-    // mid-switch. An edit or a rename keeps the active id and goes through.
-    if (isProfileSwitchInFlight(gameKey)) {
+    // While a switch of the game runs or is held, from its registration to its
+    // commit, nothing else changes its active profile (Astra on #1176, #1178):
+    // the switch's commit lands afterwards and would overwrite the choice, as
+    // it did for a profile created and made active, or deleted with another
+    // put in its place, in a row that remounted mid-switch. An edit or a
+    // rename keeps the active id and goes through, and so does anything
+    // during an ordinary launch.
+    if (isProfileSwitchActive(gameKey)) {
       const stored = getStoredProfiles()[gameKey]
       const storedActiveId = isStoredProfileSet(stored) ? stored.activeProfileId : undefined
       if (sanitizedProfileSet.activeProfileId !== storedActiveId) {

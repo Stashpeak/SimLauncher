@@ -74,6 +74,10 @@ const claims = new Map<string, ProfileSwitchClaim>()
 // whole life, not one per switch, so a player switching all evening does not
 // pile listeners onto it.
 const watchedOwners = new Set<number>()
+// Switches between their launch registration and their claim, by game: the
+// plan, the process reads and the close phase, which can take seconds (#1178).
+// A mark per switch, so a late end cannot clear a newer switch's.
+const runningSwitches = new Map<string, symbol>()
 let nextToken = 1
 let onAbandoned: (() => void) | undefined
 
@@ -210,7 +214,11 @@ export function getProfileSwitchCommitRefusal(
   profileId: string
 ): string | undefined {
   const claim = claims.get(gameKey)
-  if (!claim) return token === undefined ? undefined : SWITCH_ENDED_ERROR
+  if (!claim) {
+    if (token !== undefined) return SWITCH_ENDED_ERROR
+    // A switch still planning or closing apps has no claim yet (#1178).
+    return runningSwitches.has(gameKey) ? SWITCH_TAKEN_OVER_ERROR : undefined
+  }
   if (claim.token !== token) return SWITCH_TAKEN_OVER_ERROR
   return claim.incomingProfileId === profileId ? undefined : SWITCH_OTHER_TARGET_ERROR
 }
@@ -231,7 +239,7 @@ export function getProfileSwitchCommitRefusal(
 export function getProfileSwitchLaunchRefusal(
   gameKey: string
 ): { success: false; error: string } | undefined {
-  return claims.has(gameKey)
+  return isProfileSwitchActive(gameKey)
     ? {
         success: false,
         error: "This game's last profile switch is still finishing. Try again in a moment."
@@ -246,6 +254,33 @@ export function getProfileSwitchLaunchRefusal(
  */
 export function getProfileSwitchTargets(): Map<string, string> {
   return new Map(Array.from(claims, ([gameKey, claim]) => [gameKey, claim.incomingProfileId]))
+}
+
+/**
+ * Mark `gameKey`'s switch as running from its launch registration, before
+ * anything is read or closed, until the returned end is called (#1178). The
+ * switch calls the end in the `finally` that unregisters its controller, after
+ * it has taken its claim on the paths that take one, so `isProfileSwitchActive`
+ * answers true without a gap from the registration to the commit.
+ */
+export function beginProfileSwitch(gameKey: string): () => void {
+  const mark = Symbol(gameKey)
+  runningSwitches.set(gameKey, mark)
+  return () => {
+    if (runningSwitches.get(gameKey) === mark) runningSwitches.delete(gameKey)
+  }
+}
+
+/**
+ * Whether a switch of `gameKey` is running or held: the one question every
+ * check that keeps a game still during its switch asks (Astra on #1176,
+ * #1178). Nothing else may start, switch or change the game's active profile
+ * then. The scan's view is not this: it follows the claim alone
+ * (`getProfileSwitchTargets`), since the incoming profile's apps only run
+ * after the close phase.
+ */
+export function isProfileSwitchActive(gameKey: string): boolean {
+  return runningSwitches.has(gameKey) || claims.has(gameKey)
 }
 
 /**

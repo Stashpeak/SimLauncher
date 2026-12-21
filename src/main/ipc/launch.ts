@@ -19,6 +19,7 @@ import {
   type LaunchResult,
   type ProfileLaunchEntry,
   armProfileSwitchBackstop,
+  beginProfileSwitch,
   cancelDepartingHandoffs,
   claimProfileSwitch,
   getLaunchSettleRefusal,
@@ -335,6 +336,9 @@ export function registerLaunchHandlers(): void {
       // Close Apps click landing anywhere in that window used to find nothing
       // registered to abort (#716, #670 residual).
       const launchController = registerActiveLaunch(gameKey)
+      // The game's active profile is the switch's from here, not only from
+      // its claim (#1178); ended below, after the claim is taken.
+      const endSwitch = beginProfileSwitch(gameKey)
       let switchClaim: string | undefined
       try {
         // The plan the dialog was built from, asked again now (#876), and
@@ -483,6 +487,7 @@ export function registerLaunchHandlers(): void {
         if (switchClaim) releaseProfileSwitch(gameKey, switchClaim)
         throw err
       } finally {
+        endSwitch()
         unregisterActiveLaunch(gameKey, launchController)
         // The claim now waits on the row alone, so its clock starts here and
         // not when it was taken: the sequence above can run for minutes.
