@@ -21,6 +21,7 @@ import {
   isProfileUtility,
   isProfileSet as isGameProfileSet
 } from '../../../shared/domain/guards'
+import { toProfileUtility } from '../../../shared/domain/profileUtility'
 
 export { GAMES, BUILT_IN_UTILITIES, type Game, type Utility }
 export { getHighestCustomSlot, MAX_CUSTOM_SLOTS }
@@ -105,7 +106,9 @@ export function getUtilities(customSlots: unknown): Utility[] {
  *
  * Ordering contract (#438, #480):
  *  - Entries already stored in the profile are emitted first, in their stored
- *    order (preserving the user's drag-reorder choices).
+ *    order (preserving the user's drag-reorder choices), with every field an
+ *    entry has: `startWhen` too (#987), which the editor shows no control for
+ *    yet and must still save back.
  *  - Unknown or duplicate ids are dropped.
  *  - Utilities not yet in the profile (e.g. newly added custom slots) are
  *    appended at the end with enabled derived from the legacy flat boolean key
@@ -129,7 +132,7 @@ export function normalizeProfileUtilities(
       return
     }
 
-    orderedUtilities.push({ id: entry.id, enabled: entry.enabled })
+    orderedUtilities.push(toProfileUtility(entry))
     seen.add(entry.id)
   })
 

@@ -12,12 +12,12 @@
     "src/main/processes/running.ts": 508,
     "src/main/processes/spawn.ts": 786,
     "src/main/processes/win32KillUtils.ts": 384,
-    "src/main/store.ts": 690,
+    "src/main/store.ts": 668,
     "src/main/window.ts": 311,
     "src/renderer/src/App.tsx": 405,
     "src/renderer/src/components/game-list/GameRow.tsx": 538,
     "src/renderer/src/components/settings/SettingsContext.tsx": 496,
-    "src/renderer/src/hooks/useProfileEditor.tsx": 669
+    "src/renderer/src/hooks/useProfileEditor.tsx": 667
   },
   "exclusions": {
     "src/renderer/src/components/icons/index.tsx": "Declarative SVG barrel: 372 code lines carrying 5 comment lines, almost all of it path data. Length here is volume, not complexity, and splitting it would buy nothing."

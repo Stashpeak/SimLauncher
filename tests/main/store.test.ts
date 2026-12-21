@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 async function loadStoreModule() {
   vi.doMock('electron-store', () => ({
@@ -558,5 +558,105 @@ test('sanitizeImportedConfig keeps game arguments on each profile, normalized, a
       ]
     },
     ac: { gameArgs: '-vr' }
+  })
+})
+
+// #987, criterion 7: a utility can wait for the game's own process. The field
+// rides on each utility entry and goes through the same whitelist as every
+// other profile field, so a value the sanitizer does not name dies on
+// save-profile, save-profiles (a Settings slot removal), import and export.
+describe('utility startWhen (#987)', () => {
+  function sanitizeOneProfile(
+    sanitizeImportedConfig: (value: unknown) => Record<string, unknown>,
+    profile: Record<string, unknown>
+  ) {
+    const sanitized = sanitizeImportedConfig({
+      customSlots: 1,
+      profiles: {
+        ac: {
+          activeProfileId: 'default',
+          profiles: [{ id: 'default', name: 'Default', ...profile }]
+        }
+      }
+    }) as { profiles: { ac: { profiles: Array<Record<string, unknown>> } } }
+    return sanitized.profiles.ac.profiles[0]
+  }
+
+  test('keeps startWhen gameRunning on a utility', async () => {
+    const { sanitizeImportedConfig } = await loadStoreModule()
+    const profile = sanitizeOneProfile(sanitizeImportedConfig, {
+      utilities: [
+        { id: 'simhub', enabled: true },
+        { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+        // A disabled app keeps its group, so switching it back on puts it
+        // where the user left it.
+        { id: 'customapp1', enabled: false, startWhen: 'gameRunning' }
+      ]
+    })
+
+    expect(profile.utilities).toEqual([
+      { id: 'simhub', enabled: true },
+      { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+      { id: 'customapp1', enabled: false, startWhen: 'gameRunning' }
+    ])
+  })
+
+  test('drops an unknown startWhen value', async () => {
+    const { sanitizeImportedConfig } = await loadStoreModule()
+    const profile = sanitizeOneProfile(sanitizeImportedConfig, {
+      utilities: [
+        // 'launch' is the default, stored as absence so no profile grows a field.
+        { id: 'simhub', enabled: true, startWhen: 'launch' },
+        { id: 'crewchief', enabled: true, startWhen: 'GameRunning' },
+        { id: 'customapp1', enabled: true, startWhen: 1 }
+      ]
+    })
+
+    expect(profile.utilities).toEqual([
+      { id: 'simhub', enabled: true },
+      { id: 'crewchief', enabled: true },
+      { id: 'customapp1', enabled: true }
+    ])
+  })
+
+  test('an old profile without startWhen loads unchanged', async () => {
+    const { sanitizeImportedConfig } = await loadStoreModule()
+    // The shape 1.3.1 writes, every field it knows set.
+    const legacyProfile = {
+      id: 'default',
+      name: 'Default',
+      launchAutomatically: false,
+      gamePosition: 'first',
+      trackingEnabled: true,
+      closeAppsOnGameExit: true,
+      killControlsEnabled: true,
+      relaunchControlsEnabled: false,
+      gameArgs: '-vr',
+      utilities: [
+        { id: 'crewchief', enabled: true },
+        { id: 'simhub', enabled: false }
+      ],
+      trackedProcessPaths: ['C:/Games/acs.exe']
+    }
+    const profiles = { ac: { activeProfileId: 'default', profiles: [legacyProfile] } }
+
+    expect(sanitizeImportedConfig({ customSlots: 1, profiles }).profiles).toEqual(profiles)
+  })
+
+  test('startOnOutsideLaunch is kept only as a boolean', async () => {
+    const { sanitizeImportedConfig } = await loadStoreModule()
+
+    expect(
+      sanitizeOneProfile(sanitizeImportedConfig, { startOnOutsideLaunch: true })
+    ).toHaveProperty('startOnOutsideLaunch', true)
+    expect(
+      sanitizeOneProfile(sanitizeImportedConfig, { startOnOutsideLaunch: false })
+    ).toHaveProperty('startOnOutsideLaunch', false)
+    expect(
+      sanitizeOneProfile(sanitizeImportedConfig, { startOnOutsideLaunch: 'true' })
+    ).not.toHaveProperty('startOnOutsideLaunch')
+    expect(
+      sanitizeOneProfile(sanitizeImportedConfig, { startOnOutsideLaunch: 1 })
+    ).not.toHaveProperty('startOnOutsideLaunch')
   })
 })
