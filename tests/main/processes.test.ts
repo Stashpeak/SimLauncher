@@ -10795,51 +10795,76 @@ test('the debug running-apps section holds what the renderer was last sent (#867
   expect(describeRunningAppsMonitor().lastSent?.apps).toHaveLength(1)
 })
 
-// #840: external adoption reads the store's active profile, and mid-switch the
-// store still names the profile being left until the row commits. A switch from
-// a tracked profile to one with tracking off therefore surfaced, as "adopted",
+// #840: the scan read the store's active profile, and mid-switch the store
+// still names the profile being left until the row commits. A switch from a
+// tracked profile to one with tracking off therefore surfaced, as "adopted",
 // companions under the tracked profile it was leaving: the incoming profile's
 // launched apps are never recorded (#591), so the game looked started outside
-// SimLauncher. Adoption now waits while the game's own launch runs or its switch
-// is held in main (#987), and only for that game: a game genuinely started
-// outside is still adopted while ANOTHER game launches or switches (#840's
-// second acceptance item).
+// SimLauncher.
 //
-// Nothing is recorded in `runningProcesses` here, which is exactly the
-// untracked incoming profile's state: the game and SimHub run, and only
-// adoption can surface them.
-const ADOPTION_STORE = {
-  profiles: {
-    ac: {
-      activeProfileId: 'tracked',
-      profiles: [
-        { id: 'tracked', name: 'Tracked' },
-        { id: 'quiet', name: 'Quiet', trackingEnabled: false }
-      ]
+// While a switch claim is held (#987), the scan now judges the game by the
+// INCOMING profile: tracking, the paths it tracks and each entry's role. The
+// invariant every test below checks is that mid-switch the strip shows what
+// it will show once the switch commits. Adoption itself is untouched, so a
+// game started outside SimLauncher stays visible through a switch between two
+// tracked profiles, a plain launch and Relaunch missing apps.
+//
+// Nothing is recorded in `runningProcesses` unless a test says so, which is
+// the state of a game started outside SimLauncher: the game and SimHub run,
+// and only adoption can surface them.
+const SIMHUB = { id: 'simhub', enabled: true }
+const CREWCHIEF = { id: 'crewchief', enabled: true }
+
+// A function, not a constant: `storeData` holds the object itself, and a test
+// that commits a switch writes its `activeProfileId`.
+function adoptionStore(
+  activeProfileId = 'tracked',
+  acProfiles: Record<string, unknown>[] = [
+    { id: 'tracked', name: 'Tracked', utilities: [SIMHUB] },
+    { id: 'quiet', name: 'Quiet', trackingEnabled: false, utilities: [SIMHUB] },
+    // Tracked like the first, and the only one with CrewChief.
+    { id: 'crew', name: 'Crew', utilities: [SIMHUB, CREWCHIEF] }
+  ]
+) {
+  return {
+    profiles: {
+      ac: { activeProfileId, profiles: acProfiles },
+      iracing: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
     },
-    iracing: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
-  },
-  appPaths: { simhub: 'C:/Tools/SimHub.exe' },
-  gamePaths: { ac: 'C:/Games/acs.exe', iracing: 'C:/Games/iRacingUI.exe' }
+    appPaths: { simhub: 'C:/Tools/SimHub.exe', crewchief: 'C:/Tools/CrewChief.exe' },
+    gamePaths: { ac: 'C:/Games/acs.exe', iracing: 'C:/Games/iRacingUI.exe' }
+  }
+}
+
+/** The row's commit: the store names the incoming profile, then the claim ends. */
+function commitStoredProfile(gameKey: string, profileId: string): void {
+  const profiles = storeData.profiles as Record<string, { activeProfileId: string }>
+  profiles[gameKey].activeProfileId = profileId
 }
 
 const switchOwner = { id: 1, once: vi.fn() } as unknown as WebContents
 
+function markRunning(executablePath: string, pid: string): void {
+  markExistingPath(executablePath)
+  registerProcess(executablePath, path.basename(executablePath), pid)
+  processNames.add(path.basename(executablePath).toLowerCase())
+}
+
 function startedOutsideSimLauncher(): void {
-  markExistingPath('C:/Games/acs.exe')
-  markExistingPath('C:/Tools/SimHub.exe')
-  registerProcess('C:/Games/acs.exe', 'acs.exe', '1000')
-  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '2000')
-  processNames.add('acs.exe')
-  processNames.add('simhub.exe')
+  markRunning('C:/Games/acs.exe', '1000')
+  markRunning('C:/Tools/SimHub.exe', '2000')
 }
 
 async function surfacedPaths(getRunningApps: () => Promise<{ path: string }[]>) {
   return (await getRunningApps()).map((app) => app.path)
 }
 
-test('a game is not adopted while its profile switch is in flight (#840)', async () => {
-  const { getRunningApps } = await loadProcessModulesWithStore(ADOPTION_STORE)
+// #840's acceptance. The game and a SimHub both profiles enable were started
+// outside SimLauncher; the switch goes to the profile with tracking off. Red on
+// the code that only stopped skipping adoption: it adopts the game and draws
+// SimHub, tracked, under the profile being left.
+test('a switch to a profile with tracking off never surfaces its companions mid-switch (#840)', async () => {
+  const { getRunningApps } = await loadProcessModulesWithStore(adoptionStore())
   const claim = await import('../../src/main/processes/switchClaim')
   startedOutsideSimLauncher()
 
@@ -10849,38 +10874,183 @@ test('a game is not adopted while its profile switch is in flight (#840)', async
     expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe'])
   )
 
-  const token = claim.claimProfileSwitch('ac', switchOwner)
+  claim.claimProfileSwitch('ac', switchOwner, 'quiet')
   const midSwitch = await surfacedPaths(getRunningApps)
-  claim.releaseProfileSwitch('ac', token)
+  commitStoredProfile('ac', 'quiet')
+  claim.commitProfileSwitch('ac')
+  const committed = await surfacedPaths(getRunningApps)
 
   expect(midSwitch).not.toContain('C:/Tools/SimHub.exe')
+  // The game loses its dot too, exactly as it does after the commit: a profile
+  // with tracking off follows nothing it did not launch (#591).
   expect(midSwitch).not.toContain('C:/Games/acs.exe')
-  // Released at the commit: adoption resumes on the next read.
-  expect(await surfacedPaths(getRunningApps)).toContain('C:/Tools/SimHub.exe')
+  expect(midSwitch).toEqual(committed)
 })
 
-test('a game is not adopted while its launch is active (#840)', async () => {
+// The cost of the adoption skip this replaced: a switch between two tracked
+// profiles took the running game and its companions off the strip until the
+// row committed.
+test('a switch between tracked profiles keeps a game started outside visible throughout (#840)', async () => {
+  const { getRunningApps } = await loadProcessModulesWithStore(adoptionStore())
+  const claim = await import('../../src/main/processes/switchClaim')
+  startedOutsideSimLauncher()
+
+  claim.claimProfileSwitch('ac', switchOwner, 'crew')
+  const midSwitch = await surfacedPaths(getRunningApps)
+  commitStoredProfile('ac', 'crew')
+  claim.commitProfileSwitch('ac')
+
+  expect(midSwitch).toEqual(expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe']))
+  expect(midSwitch).toEqual(await surfacedPaths(getRunningApps))
+})
+
+// The poll answers "not asked" as running (`isTrackedPathRunning`), so a path
+// only the incoming profile tracks has to be among the paths the tick
+// resolves, or it is drawn whether it runs or not.
+test('an app only the incoming profile has is drawn only while it runs (#840)', async () => {
+  const { getRunningApps } = await loadProcessModulesWithStore(adoptionStore())
+  const claim = await import('../../src/main/processes/switchClaim')
+  startedOutsideSimLauncher()
+  markExistingPath('C:/Tools/CrewChief.exe')
+
+  claim.claimProfileSwitch('ac', switchOwner, 'crew')
+  const notRunning = await surfacedPaths(getRunningApps)
+  markRunning('C:/Tools/CrewChief.exe', '3000')
+  const running = await surfacedPaths(getRunningApps)
+
+  expect(notRunning).not.toContain('C:/Tools/CrewChief.exe')
+  expect(running).toContain('C:/Tools/CrewChief.exe')
+})
+
+// The other direction. The switch records the incoming tracked profile's
+// launches, and the row refreshes the running apps before it commits. That
+// refresh pruned them on the authority of the profile being left, whose
+// tracking is off (#591's reconcile): 1 record to 0, on main before #987 too.
+test("a switch away from a profile with tracking off keeps its records through the row's refresh (#840)", async () => {
+  const { getRunningApps, launchProfileApps, runningProcesses } = await loadProcessModulesWithStore(
+    adoptionStore('quiet')
+  )
+  const claim = await import('../../src/main/processes/switchClaim')
+  markExistingPath('C:/Tools/SimHub.exe')
+
+  // The switch takes its claim after the close phase, then launches.
+  claim.claimProfileSwitch('ac', switchOwner, 'tracked')
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'], { profileId: 'tracked' })
+  markRunning('C:/Tools/SimHub.exe', '2000')
+  expect(runningProcesses.size).toBe(1)
+
+  const refreshed = await surfacedPaths(getRunningApps)
+
+  expect(runningProcesses.size).toBe(1)
+  expect(refreshed).toContain('C:/Tools/SimHub.exe')
+})
+
+// A switch that never commits (refused, cancelled, failed, or timed out) ends
+// its claim and the scan goes back to the stored profile. Nothing would tell
+// the renderer: the row's own refresh drew the incoming profile, and the next
+// scan compares equal to the last snapshot SENT, which still shows the stored
+// one, so the change gate drops it. The end of the claim publishes instead.
+test('a switch that ends without its commit republishes the stored profile (#840)', async () => {
+  const { getRunningApps, subscribeRunningApps, publishRunningApps } =
+    await loadProcessModulesWithStore(adoptionStore())
+  const claim = await import('../../src/main/processes/switchClaim')
+  startedOutsideSimLauncher()
+  const webContents = createMockWebContents()
+  await subscribeRunningApps(asWebContents(webContents))
+
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+  // The row's refresh: answered, never published.
+  expect(await surfacedPaths(getRunningApps)).toEqual([])
+  webContents.send.mockClear()
+  claim.releaseProfileSwitch('ac', token)
+  // Queued behind the publish the release started, so this waits for it.
+  await publishRunningApps('scan')
+
+  const sent = webContents.send.mock.calls.map(
+    ([, payload]) => payload as { reason: string; apps: { path: string }[] }
+  )
+  expect(sent).toEqual([
+    expect.objectContaining({
+      reason: 'config',
+      apps: expect.arrayContaining([
+        expect.objectContaining({ path: 'C:/Games/acs.exe' }),
+        expect.objectContaining({ path: 'C:/Tools/SimHub.exe' })
+      ])
+    })
+  ])
+})
+
+// The incoming id is matched exactly. `resolveNamedProfile` would answer a
+// deleted one with the FIRST profile, here the one with tracking off, and
+// blank a game the stored profile still surfaces.
+test('a claim naming a deleted profile is judged by the stored active one, not the first (#840)', async () => {
+  const { getRunningApps } = await loadProcessModulesWithStore(
+    adoptionStore('tracked', [
+      { id: 'quiet', name: 'Quiet', trackingEnabled: false, utilities: [SIMHUB] },
+      { id: 'tracked', name: 'Tracked', utilities: [SIMHUB] }
+    ])
+  )
+  const claim = await import('../../src/main/processes/switchClaim')
+  startedOutsideSimLauncher()
+
+  claim.claimProfileSwitch('ac', switchOwner, 'deleted')
+
+  expect(await surfacedPaths(getRunningApps)).toEqual(
+    expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe'])
+  )
+})
+
+// A plain launch, and Relaunch missing apps, start the stored active profile
+// itself, so the store is right while they run and adoption has nothing to
+// wait for. Both register the game's launch controller, which is what is held
+// here: an earlier version of this fix skipped adoption for it, and the game
+// and its companions left the strip for the whole sequence.
+test('a game started outside stays adopted while its own launch or Relaunch missing apps runs (#840)', async () => {
   const { getRunningApps, registerActiveLaunch, unregisterActiveLaunch } =
-    await loadProcessModulesWithStore(ADOPTION_STORE)
+    await loadProcessModulesWithStore(adoptionStore())
   startedOutsideSimLauncher()
 
   const controller = registerActiveLaunch('ac')
   const midLaunch = await surfacedPaths(getRunningApps)
   unregisterActiveLaunch('ac', controller)
 
-  expect(midLaunch).not.toContain('C:/Tools/SimHub.exe')
-  expect(midLaunch).not.toContain('C:/Games/acs.exe')
-  expect(await surfacedPaths(getRunningApps)).toContain('C:/Tools/SimHub.exe')
+  expect(midLaunch).toEqual(expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe']))
+})
+
+// Documented, not fixed: an app SimLauncher launched under the profile being
+// left, which the incoming profile with tracking off also enables, stays in the
+// strip through its launch record until the commit, and leaves it then. The
+// record is real until the store says otherwise, and deleting it before the
+// commit would lose it for good when the switch never commits.
+test('a launched app both profiles share stays in the strip until the commit (#840)', async () => {
+  const { getRunningApps, launchProfileApps, runningProcesses } =
+    await loadProcessModulesWithStore(adoptionStore())
+  const claim = await import('../../src/main/processes/switchClaim')
+  markExistingPath('C:/Tools/SimHub.exe')
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+  markRunning('C:/Tools/SimHub.exe', '2000')
+
+  claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+  const midSwitch = await surfacedPaths(getRunningApps)
+  const recordsMidSwitch = runningProcesses.size
+  commitStoredProfile('ac', 'quiet')
+  claim.commitProfileSwitch('ac')
+  const committed = await surfacedPaths(getRunningApps)
+
+  expect(midSwitch).toEqual(['C:/Tools/SimHub.exe'])
+  expect(recordsMidSwitch).toBe(1)
+  expect(committed).toEqual([])
+  expect(runningProcesses.size).toBe(0)
 })
 
 test('a game started outside is still adopted while another game launches or switches (#840)', async () => {
   const { getRunningApps, registerActiveLaunch, unregisterActiveLaunch } =
-    await loadProcessModulesWithStore(ADOPTION_STORE)
+    await loadProcessModulesWithStore(adoptionStore())
   const claim = await import('../../src/main/processes/switchClaim')
   startedOutsideSimLauncher()
 
   const controller = registerActiveLaunch('iracing')
-  const token = claim.claimProfileSwitch('iracing', switchOwner)
+  const token = claim.claimProfileSwitch('iracing', switchOwner, 'default')
   const whileOtherGameBusy = await surfacedPaths(getRunningApps)
   claim.releaseProfileSwitch('iracing', token)
   unregisterActiveLaunch('iracing', controller)
@@ -10925,7 +11095,7 @@ test('isLaunchLockBusy is busy for each of its four halves alone, and idle with 
     expect(isLaunchLockBusy()).toBe(false)
 
     // A held profile switch.
-    const token = claim.claimProfileSwitch('iracing', switchOwner)
+    const token = claim.claimProfileSwitch('iracing', switchOwner, 'default')
     expect(isLaunchLockBusy()).toBe(true)
     claim.releaseProfileSwitch('iracing', token)
     expect(isLaunchLockBusy()).toBe(false)
@@ -10939,7 +11109,7 @@ test('the debug launch gate shows a held profile switch (#987)', async () => {
   const { describeLaunchGate } = await import('../../src/main/processes/spawn')
   const claim = await import('../../src/main/processes/switchClaim')
 
-  const token = claim.claimProfileSwitch('ac', switchOwner)
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'tracked')
   const gate = describeLaunchGate()
   claim.releaseProfileSwitch('ac', token)
 

@@ -44,9 +44,12 @@ async function load() {
     send.mock.calls
       .filter(([channel]) => channel === 'launch-state-changed')
       .map(([, payload]) => payload as MainLaunchState)
-  const claimFor = (gameKey: string, owner: Owner) =>
-    claim.claimProfileSwitch(gameKey, owner as unknown as WebContents)
-  return { launchState, claim, pushes, claimFor }
+  const claimFor = (gameKey: string, owner: Owner, incomingProfileId = 'incoming') =>
+    claim.claimProfileSwitch(gameKey, owner as unknown as WebContents, incomingProfileId)
+  // Set before any claim, as `running.ts` sets it at load.
+  const abandoned = vi.fn()
+  claim.setProfileSwitchAbandonedHandler(abandoned)
+  return { launchState, claim, pushes, claimFor, abandoned }
 }
 
 let loaded: Awaited<ReturnType<typeof load>>
@@ -245,7 +248,76 @@ test('the debug snapshot shows each claim with its owner and age', () => {
   claimFor('ac', createOwner(7))
 
   expect(claim.describeProfileSwitchClaims(4_500)).toEqual([
-    { gameKey: 'ac', ownerId: 7, ageMs: 3_500, backstopArmed: false }
+    { gameKey: 'ac', ownerId: 7, incomingProfileId: 'incoming', ageMs: 3_500, backstopArmed: false }
   ])
   vi.restoreAllMocks()
+})
+
+// What the running-apps scan judges the game by while the switch is held
+// (#840). Gone with the claim, so a released switch is judged by the store.
+test('a claim names the profile its game is switching to, until it ends', () => {
+  const { claim, claimFor } = loaded
+  const owner = createOwner(1)
+  const first = claimFor('ac', owner, 'loud')
+
+  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('loud')
+  expect(claim.getProfileSwitchIncomingProfileId('iracing')).toBeUndefined()
+
+  // A newer switch of the same game names its own target, and the older
+  // token's late release leaves it standing.
+  claimFor('ac', owner, 'quiet')
+  claim.releaseProfileSwitch('ac', first)
+  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
+
+  claim.commitProfileSwitch('ac')
+  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBeUndefined()
+})
+
+// A switch that ends without its commit has to be published (#840): the scan
+// drew the incoming profile, the store kept the old one, and the next scan
+// compares equal to the last snapshot sent. Each way a claim is abandoned
+// calls the handler once; the commit and a replacement do not.
+test('every end without a commit calls the abandoned handler, and nothing else does', () => {
+  vi.useFakeTimers()
+  const { claim, claimFor, abandoned } = loaded
+  const owner = createOwner(1)
+
+  // Committed, replaced, or a release that frees nothing: no call.
+  claimFor('ac', owner)
+  claim.commitProfileSwitch('ac')
+  const replaced = claimFor('ac', owner)
+  const current = claimFor('ac', owner)
+  claim.releaseProfileSwitch('ac', replaced)
+  claim.releaseProfileSwitch('iracing')
+  expect(abandoned).not.toHaveBeenCalled()
+
+  // The row's release with its token (a cancel, a late refusal, an error).
+  claim.releaseProfileSwitch('ac', current)
+  expect(abandoned).toHaveBeenCalledTimes(1)
+
+  // The backstop.
+  const timedOut = claimFor('ac', owner)
+  claim.armProfileSwitchBackstop('ac', timedOut)
+  vi.advanceTimersByTime(claim.PROFILE_SWITCH_CLAIM_BACKSTOP_MS)
+  expect(abandoned).toHaveBeenCalledTimes(2)
+
+  // The owner's window going away, once for all its claims.
+  claimFor('ac', owner)
+  claimFor('iracing', owner)
+  owner.destroy()
+  expect(abandoned).toHaveBeenCalledTimes(3)
+})
+
+// The commit is the one end that stays quiet: `set-active-profile` publishes
+// itself, with the store already naming what the claim did.
+test('a commit frees the claim, without a token and without the handler', () => {
+  const { claim, claimFor, abandoned } = loaded
+  claimFor('ac', createOwner(1))
+  claimFor('iracing', createOwner(1))
+
+  claim.commitProfileSwitch('ac')
+
+  expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+  expect(abandoned).not.toHaveBeenCalled()
 })

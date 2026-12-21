@@ -1571,6 +1571,8 @@ test('switch-profile-apps hands out a claim that holds the game past its own seq
   // still holds the game until the row commits.
   expect(state.isLaunchActiveForGame('iracing')).toBe(false)
   expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+  // The profile the running-apps scan judges the game by until then (#840).
+  expect(claim.getProfileSwitchIncomingProfileId('iracing')).toBe('p-to')
   expect(sender.once).toHaveBeenCalledWith('destroyed', expect.any(Function))
 })
 
@@ -1654,7 +1656,7 @@ test('a failed start phase still returns the claim, and release-profile-switch f
 test('release-profile-switch frees only the claim its token names (#987)', async () => {
   const handlers = await loadLaunchHandlers()
   const claim = await claimModule()
-  const token = claim.claimProfileSwitch('iracing', sender as unknown as WebContents)
+  const token = claim.claimProfileSwitch('iracing', sender as unknown as WebContents, 'default')
 
   await handlers['release-profile-switch'](event, 'iracing', 'not-the-token')
   await handlers['release-profile-switch'](event, 'iracing')

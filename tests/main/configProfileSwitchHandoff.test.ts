@@ -81,6 +81,7 @@ async function loadConfigModule(initial: StoredState) {
     // every test below pass whatever the guard does.
     isLaunchActiveForGame: state.isLaunchActiveForGame,
     // Real, so a test can hold a claim and see the commit free it (#987).
+    commitProfileSwitch: switchClaim.commitProfileSwitch,
     releaseProfileSwitch: switchClaim.releaseProfileSwitch
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
@@ -689,12 +690,24 @@ test('set-active-profile refused during a launch replies with the stored set (#8
 // #987 criterion 3, #840: the switch's claim holds the game from the switch's
 // close phase until this commit, because until the commit the store still names
 // the profile being left. Once `set-active-profile` has answered, the store is
-// the truth for that game whatever the answer was, so it releases the claim on
+// the truth for that game whatever the answer was, so it ends the claim on
 // every reply: a commit, a refusal while the game launches, and a profile that
 // no longer exists. A refusal that kept the claim would hold the game for the
 // whole backstop while the row has already given up.
-describe('set-active-profile releases the switch claim (#987)', () => {
+//
+// Only a refusal is an abandoned switch (#840): the running-apps scan judged
+// the game by the incoming profile, the store kept the old one, and the
+// renderer has to be told. A commit publishes by itself (`commitProfileSet`).
+describe('set-active-profile ends the switch claim (#987)', () => {
   const owner = { id: 1, once: vi.fn() } as unknown as WebContents
+  const abandoned = vi.fn()
+
+  // On the instance the test just loaded, as `running.ts` would at load.
+  function holdClaim(gameKey: string): void {
+    abandoned.mockClear()
+    switchClaim.setProfileSwitchAbandonedHandler(abandoned)
+    switchClaim.claimProfileSwitch(gameKey, owner, 'loud')
+  }
 
   afterEach(() => {
     switchClaim.releaseProfileSwitch('ac')
@@ -706,12 +719,13 @@ describe('set-active-profile releases the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    switchClaim.claimProfileSwitch('ac', owner)
+    holdClaim('ac')
 
     const reply = await invoke('set-active-profile', 'ac', 'loud')
 
     expect(reply).toMatchObject({ success: true })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+    expect(abandoned).not.toHaveBeenCalled()
   })
 
   test('when it refuses because the game is launching', async () => {
@@ -720,12 +734,13 @@ describe('set-active-profile releases the switch claim (#987)', () => {
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
     state.registerActiveLaunch('ac')
-    switchClaim.claimProfileSwitch('ac', owner)
+    holdClaim('ac')
 
     const reply = await invoke('set-active-profile', 'ac', 'loud')
 
     expect(reply).toMatchObject({ success: false, reason: 'launch-active' })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+    expect(abandoned).toHaveBeenCalledTimes(1)
   })
 
   test('when the profile no longer exists', async () => {
@@ -733,12 +748,13 @@ describe('set-active-profile releases the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    switchClaim.claimProfileSwitch('ac', owner)
+    holdClaim('ac')
 
     const reply = await invoke('set-active-profile', 'ac', 'deleted')
 
     expect(reply).toMatchObject({ success: false, reason: 'profile-missing' })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+    expect(abandoned).toHaveBeenCalledTimes(1)
   })
 
   test("and leaves another game's claim alone", async () => {
@@ -746,7 +762,7 @@ describe('set-active-profile releases the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    switchClaim.claimProfileSwitch('acc', owner)
+    holdClaim('acc')
 
     await invoke('set-active-profile', 'ac', 'loud')
 
