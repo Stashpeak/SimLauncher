@@ -24,6 +24,7 @@ import { execFileUnlessAborted, spawnUnlessAborted } from './guardedStart'
 import {
   buildLaunchSummaryMessage,
   buildNothingToLaunchMessage,
+  buildStoppedLaunchMessage,
   getGameDisplayName
 } from './launchSummary'
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
@@ -34,6 +35,7 @@ import {
   consumeProcessNameMismatchWarningSuppression,
   hasOtherActiveLaunchControllers,
   hasPendingElevatedHandoffForPath,
+  isElevatedHandoffPending,
   isLaunchAwaitingElevation,
   processNameMismatchWarnings,
   registerActiveLaunch,
@@ -626,40 +628,25 @@ export async function launchProfileApps(
     // failure/success branches below account for apps deliberately never
     // started.
     if (launchController.signal.aborted) {
-      // Elevated apps that completed their UAC handoff before (or despite)
-      // the abort survive the kill — SimLauncher cannot close them (#670
-      // Codex P2). Name them instead of implying everything was closed.
-      //
-      // But only the ones that actually survived. A handoff that timed out
-      // (#675) and was then cancelled by this very abort started nothing, so
-      // claiming it survived tells the user we failed to close something we did
-      // close (Codex P2 on #779). Ones still waiting on the prompt get a hedged
-      // sentence rather than a confident wrong one.
-      const survivedCount = elevatedResults.filter(
-        (result) => elevatedFate(result) === 'survived'
-      ).length
-      const unknownCount = elevatedResults.filter(
-        (result) => elevatedFate(result) === 'unknown'
-      ).length
-      const survivedNote =
-        survivedCount === 1
-          ? ' One app started with administrator permission and cannot be closed from here.'
-          : survivedCount > 1
-            ? ` ${survivedCount} apps started with administrator permission and cannot be closed from here.`
-            : ''
-      const unknownNote =
-        unknownCount === 1
-          ? ' One app may have started with administrator permission and could not be closed from here.'
-          : unknownCount > 1
-            ? ` ${unknownCount} apps may have started with administrator permission and could not be closed from here.`
-            : ''
+      // What became of each elevated handoff, for the sentence that follows
+      // "closed apps instead" (#670 Codex P2, #779). Resolved here rather than
+      // with the other fates because only a STOPPED launch can tell an
+      // unanswered prompt apart from a host gone without a report: every abort
+      // comes with its canceller's decision, made synchronously before this
+      // sequence resumes, so a handoff still registered was spared on purpose
+      // (an untracked profile's Close Apps, a slot the switch keeps) and is
+      // waiting, not "may have started" (#1168).
+      const fates = elevatedResults.map((result) => {
+        const fate = elevatedFate(result)
+        return fate === 'unknown' && isElevatedHandoffPending(result.handoffId) ? 'waiting' : fate
+      })
       return {
         success: false,
         cancelled: true,
-        message: `Launch cancelled: closed apps instead.${survivedNote}${unknownNote}`,
+        message: buildStoppedLaunchMessage(fates),
         launchedCount,
         skippedCount,
-        elevatedCount: survivedCount + unknownCount,
+        elevatedCount: fates.filter((fate) => fate !== 'cancelled' && fate !== 'failed').length,
         failedCount: failedResults.length,
         skipped
       }

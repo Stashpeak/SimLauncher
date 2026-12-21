@@ -1,4 +1,5 @@
 import { GAMES } from '../../shared/domain/registries'
+import type { ElevatedFate } from './launchOutcomes'
 
 /**
  * Wording for the launch summary toast. Pure functions, kept out of `spawn.ts`
@@ -138,6 +139,49 @@ export function buildLaunchSummaryMessage(
     return 'All profile applications launched.'
   }
   return `${clauses.join('; ')}.`
+}
+
+/**
+ * An elevated handoff's fate as a stopped launch reports it. `waiting` is the
+ * part of `unknown` whose answer is known after all: no canceller reached the
+ * host, so its prompt is still on screen and Yes starts the app (#1168).
+ */
+export type StoppedLaunchElevatedFate = ElevatedFate | 'waiting'
+
+function countSentence(count: number, one: string, many = one): string {
+  if (count === 0) return ''
+  return count === 1 ? ` One app ${one}.` : ` ${count} apps ${many}.`
+}
+
+/**
+ * Wording for a launch that a Close Apps or a profile departure stopped
+ * midway (#670). Nothing that was stopped is named as closed: an elevated app
+ * that got past its prompt survives the kill (#670 Codex P2), one still behind
+ * its prompt starts when it is answered, and only a handoff whose host is gone
+ * without a report is hedged. A cancelled or refused handoff started nothing and
+ * is not mentioned (Codex P2 on #779).
+ *
+ * The hedge used to cover the still-waiting case too, and the 1.3.1 smoke read
+ * "may have started" while the prompt sat unanswered on screen (#1168).
+ */
+export function buildStoppedLaunchMessage(fates: readonly StoppedLaunchElevatedFate[]): string {
+  const count = (fate: StoppedLaunchElevatedFate) => fates.filter((f) => f === fate).length
+  return [
+    'Launch cancelled: closed apps instead.',
+    countSentence(
+      count('survived'),
+      'started with administrator permission and cannot be closed from here'
+    ),
+    countSentence(
+      count('waiting'),
+      'is still waiting for administrator permission and will start if you answer Yes to the Windows prompt',
+      'are still waiting for administrator permission and will start if you answer Yes to the Windows prompts'
+    ),
+    countSentence(
+      count('unknown'),
+      'may have started with administrator permission and could not be closed from here'
+    )
+  ].join('')
 }
 
 /**

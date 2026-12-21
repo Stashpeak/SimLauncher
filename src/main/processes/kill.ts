@@ -8,6 +8,7 @@ import {
   isProcessTrackingEnabled,
   isUtilityEnabled
 } from '../profiles'
+import { getCompanionName } from '../launchEntryNames'
 import { getStoredBoolean, getStoredStringRecord } from '../store'
 import { getExeName, isValidExePath, normalizePathForComparison, pathsEqual, wait } from '../utils'
 
@@ -477,7 +478,8 @@ export async function finalizeKillAttempts(
   const failures: KillFailure[] = failedAttempts.map((attempt) => {
     const appPath = attempt.appPath || attempt.processName
     return {
-      appName: path.basename(appPath),
+      // The slot's name, as the profile switch says it (#1168).
+      appName: getCompanionName(appPath, attempt.gameKey),
       appPath,
       reason: getKillFailureReason(attempt)
     }

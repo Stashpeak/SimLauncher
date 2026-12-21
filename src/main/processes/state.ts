@@ -200,6 +200,19 @@ export function unregisterPendingElevatedHandoff(handoffId: number): void {
 }
 
 /**
+ * Whether this handoff's host is still alive behind its consent prompt.
+ *
+ * An entry leaves the registry only when its host exits or a canceller kills
+ * it, so one still here was reached by no cancel at all: the prompt is on
+ * screen, and answering Yes starts the app (#1168). Gone without a recorded
+ * outcome is the opposite: the host exited and its callback has not reported
+ * yet, so nobody knows whether the app started.
+ */
+export function isElevatedHandoffPending(handoffId: number): boolean {
+  return pendingElevatedHandoffs.has(handoffId)
+}
+
+/**
  * Whether any handoff still waiting on a consent prompt targets this path.
  *
  * Two profile slots may point at one exe (#357), so one slot's denial says

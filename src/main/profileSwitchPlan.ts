@@ -1,6 +1,5 @@
-import { BUILT_IN_UTILITIES, GAMES } from '../shared/domain/registries'
-import { getPathDisplayName } from '../shared/path'
 import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../shared/profileSwitch'
+import { getLaunchEntryName } from './launchEntryNames'
 import {
   buildNamedProfileLaunchEntries,
   getNamedProfileLeavingKeys,
@@ -85,19 +84,10 @@ export interface ProfileSwitchPreview {
 }
 
 /**
- * The name the switch's dialog and toast give an app: the name set in
- * Settings, else the built-in name, else the exe's name without `.exe`. The
- * order the renderer's skip warning uses (`skippedLaunchEntries.ts`), so one app
- * is not called two things. Never the raw path or a slot key.
+ * The name the switch's dialog and toast give an app. The same function Close
+ * Apps names a companion by, so one app is not called two things (#1168).
  */
-export function getSwitchEntryName(entry: Pick<ProfileLaunchEntry, 'key' | 'path'>): string {
-  const configured = getStoredStringRecord('appNames')[entry.key]?.trim()
-  const registered =
-    BUILT_IN_UTILITIES.find((utility) => utility.key === entry.key)?.name ??
-    GAMES.find((game) => game.key === entry.key)?.name
-  const fileName = getPathDisplayName(entry.path).replace(/\.exe$/i, '')
-  return configured || registered || fileName || entry.path
-}
+export const getSwitchEntryName = getLaunchEntryName
 
 /** The plan in the terms the renderer shows it in, with the ids it confirms by. */
 export function describeProfileSwitchPlan(
