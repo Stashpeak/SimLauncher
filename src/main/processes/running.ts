@@ -35,7 +35,7 @@ import {
 } from './state'
 import { isTrackedPathRunning, resolveTrackedPathStates } from './pathResolution'
 import {
-  getProfileSwitchIncomingProfileId,
+  getProfileSwitchTargets,
   isProfileSwitchInFlight,
   setProfileSwitchAbandonedHandler
 } from './switchClaim'
@@ -205,17 +205,27 @@ function getExternallyAdoptableGameKeys(
  * Matched by exact id. `resolveNamedProfile` answers an unknown id with the
  * first profile, so a profile deleted mid-switch would be judged by one nobody
  * picked; the stored active profile is what stays true if the commit refuses.
+ *
+ * The claims are read here, with the `profiles` the tick just read, and not
+ * live when a question is asked: the tick awaits its path resolution between
+ * the two, and a commit landing there ends the claim while the tick still
+ * holds the store from before it, which names the profile being left
+ * (CodeRabbit on #1176). Read together, the tick sees the switch either held
+ * or committed, and judges by the incoming profile both ways.
  */
-function getScanProfile(
-  gameKey: string,
-  profileEntry: StoredProfileEntry | undefined
-): StoredProfile | undefined {
-  const incomingId = getProfileSwitchIncomingProfileId(gameKey)
-  const incoming =
-    incomingId !== undefined && isProfileSet(profileEntry)
-      ? profileEntry.profiles.find((profile) => isRecord(profile) && profile.id === incomingId)
-      : undefined
-  return incoming ?? getActiveStoredProfile(profileEntry)
+function createScanProfileResolver(
+  profiles: Record<string, StoredProfileEntry> | undefined
+): (gameKey: string) => StoredProfile | undefined {
+  const incomingIds = getProfileSwitchTargets()
+  return (gameKey) => {
+    const profileEntry = profiles?.[gameKey]
+    const incomingId = incomingIds.get(gameKey)
+    const incoming =
+      incomingId !== undefined && isProfileSet(profileEntry)
+        ? profileEntry.profiles.find((profile) => isRecord(profile) && profile.id === incomingId)
+        : undefined
+    return incoming ?? getActiveStoredProfile(profileEntry)
+  }
 }
 
 // A profile's tracked companion utilities are surfaced once that profile has at
@@ -228,19 +238,20 @@ async function getTrackedRunningApps(
   isPathRunning: (appPath: string) => boolean,
   adoptedOrLaunchedGameKeys: Set<string>,
   profiles: Record<string, StoredProfileEntry> | undefined,
+  scanProfileOf: (gameKey: string) => StoredProfile | undefined,
   appPaths: Record<string, string> | undefined,
   gamePaths: Record<string, string> | undefined
 ) {
   const trackedApps: RunningApp[] = []
   const seen = new Set<string>()
-  const roleOf = createRoleResolver((gameKey) => getScanProfile(gameKey, profiles?.[gameKey]))
+  const roleOf = createRoleResolver(scanProfileOf)
 
-  Object.entries(profiles || {}).forEach(([gameKey, profileEntry]) => {
+  Object.keys(profiles || {}).forEach((gameKey) => {
     if (!adoptedOrLaunchedGameKeys.has(gameKey)) {
       return
     }
 
-    const profile = getScanProfile(gameKey, profileEntry)
+    const profile = scanProfileOf(gameKey)
 
     if (!isProcessTrackingEnabled(profile)) {
       return
@@ -385,6 +396,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
     }
   })
   const profiles = getStoredProfiles()
+  const scanProfileOf = createScanProfileResolver(profiles)
   const appPaths = getStoredStringRecord('appPaths')
   const gamePaths = getStoredStringRecord('gamePaths')
 
@@ -416,9 +428,8 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
   // resolved answers "running", so one only the incoming profile tracks would
   // be drawn whether it runs or not.
   Object.entries(profiles || {}).forEach(([gameKey, profileEntry]) => {
-    new Set([getActiveStoredProfile(profileEntry), getScanProfile(gameKey, profileEntry)]).forEach(
-      (profile) =>
-        getProfileTrackablePaths(gameKey, profile, appPaths, gamePaths).forEach(addCandidate)
+    new Set([getActiveStoredProfile(profileEntry), scanProfileOf(gameKey)]).forEach((profile) =>
+      getProfileTrackablePaths(gameKey, profile, appPaths, gamePaths).forEach(addCandidate)
     )
   })
   Object.values(gamePaths || {}).forEach((gamePath) => {
@@ -556,7 +567,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
         return
       }
 
-      const profile = getScanProfile(entry.gameKey, profiles[entry.gameKey])
+      const profile = scanProfileOf(entry.gameKey)
       const secondaries = Array.isArray(profile?.trackedProcessPaths)
         ? profile.trackedProcessPaths.filter((candidate) => isTrackableSecondaryExe(candidate))
         : []
@@ -610,7 +621,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
   // that record does not move when the game path is edited mid-session. Any
   // entry is also the game when its profile lists it under "Secondary
   // executables to watch" (#932, #946).
-  const roleOf = createRoleResolver((gameKey) => getScanProfile(gameKey, profiles[gameKey]))
+  const roleOf = createRoleResolver(scanProfileOf)
 
   const launchedApps: RunningApp[] = Array.from(runningProcesses.values()).map((appProcess) => ({
     path: appProcess.path,
@@ -690,6 +701,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
       isPathRunning,
       adoptedOrLaunchedGameKeys,
       profiles,
+      scanProfileOf,
       appPaths,
       gamePaths
     )

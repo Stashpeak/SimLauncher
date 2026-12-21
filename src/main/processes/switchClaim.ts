@@ -180,11 +180,12 @@ export function commitProfileSwitch(gameKey: string, token: string): void {
 }
 
 /**
- * The profile `gameKey` is being switched to, while its switch is held. The
- * token stays in here: this is what the scan asks, not the right to release.
+ * The profile each game with a held switch is being switched to, read in one
+ * step so the scan can take it together with the store (#840). The tokens
+ * stay in here: this is what the scan asks, not the right to release.
  */
-export function getProfileSwitchIncomingProfileId(gameKey: string): string | undefined {
-  return claims.get(gameKey)?.incomingProfileId
+export function getProfileSwitchTargets(): Map<string, string> {
+  return new Map(Array.from(claims, ([gameKey, claim]) => [gameKey, claim.incomingProfileId]))
 }
 
 /**

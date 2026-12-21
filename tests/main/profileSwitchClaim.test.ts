@@ -119,7 +119,7 @@ test("an older switch's commit leaves the newer claim of the same game held", ()
   claimFor('iracing', owner)
 
   claim.commitProfileSwitch('ac', older)
-  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
+  expect(claim.getProfileSwitchTargets().get('ac')).toBe('quiet')
 
   claim.commitProfileSwitch('ac', newer)
   expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
@@ -274,17 +274,17 @@ test('a claim names the profile its game is switching to, until it ends', () => 
   const owner = createOwner(1)
   const first = claimFor('ac', owner, 'loud')
 
-  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('loud')
-  expect(claim.getProfileSwitchIncomingProfileId('iracing')).toBeUndefined()
+  expect(claim.getProfileSwitchTargets().get('ac')).toBe('loud')
+  expect(claim.getProfileSwitchTargets().get('iracing')).toBeUndefined()
 
   // A newer switch of the same game names its own target, and the older
   // token's late release leaves it standing.
   const second = claimFor('ac', owner, 'quiet')
   claim.releaseProfileSwitch('ac', first)
-  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
+  expect(claim.getProfileSwitchTargets().get('ac')).toBe('quiet')
 
   claim.commitProfileSwitch('ac', second)
-  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBeUndefined()
+  expect(claim.getProfileSwitchTargets().get('ac')).toBeUndefined()
 })
 
 // A switch that ends without its commit has to be published (#840): the scan

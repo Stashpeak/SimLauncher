@@ -1575,7 +1575,7 @@ test('switch-profile-apps hands out a claim that holds the game past its own seq
   expect(state.isLaunchActiveForGame('iracing')).toBe(false)
   expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
   // The profile the running-apps scan judges the game by until then (#840).
-  expect(claim.getProfileSwitchIncomingProfileId('iracing')).toBe('p-to')
+  expect(claim.getProfileSwitchTargets().get('iracing')).toBe('p-to')
   expect(sender.once).toHaveBeenCalledWith('destroyed', expect.any(Function))
 })
 

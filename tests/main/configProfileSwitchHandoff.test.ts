@@ -792,7 +792,7 @@ describe('set-active-profile ends the switch claim (#987)', () => {
 
     expect(committed).toMatchObject({ success: true })
     expect(refused).toMatchObject({ success: false, reason: 'profile-missing' })
-    expect(switchClaim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
+    expect(switchClaim.getProfileSwitchTargets().get('ac')).toBe('quiet')
     expect(abandoned).not.toHaveBeenCalled()
 
     await invoke('set-active-profile', 'ac', 'quiet', newer)
