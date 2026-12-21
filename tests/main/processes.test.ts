@@ -10829,7 +10829,11 @@ function adoptionStore(
   return {
     profiles: {
       ac: { activeProfileId, profiles: acProfiles },
-      iracing: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+      // No companions, so no other profile asks about CrewChief's path.
+      iracing: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', utilities: [] }]
+      }
     },
     appPaths: { simhub: 'C:/Tools/SimHub.exe', crewchief: 'C:/Tools/CrewChief.exe' },
     gamePaths: { ac: 'C:/Games/acs.exe', iracing: 'C:/Games/iRacingUI.exe' }
