@@ -32,6 +32,7 @@ import {
   unclosedProcesses
 } from './state'
 import { isTrackedPathRunning, resolveTrackedPathStates } from './pathResolution'
+import { isProfileSwitchInFlight } from './switchClaim'
 import { readRunningProcessNames, type RunningProcessNamesResult } from './tasklist'
 import { isPathScopedExe } from './win32KillUtils'
 
@@ -153,7 +154,19 @@ function getExternallyAdoptableGameKeys(
   const adoptableGameKeys = new Set<string>()
 
   Object.entries(profiles || {}).forEach(([gameKey]) => {
-    if (launchedGameKeys.has(gameKey)) {
+    // A game SimLauncher is launching or switching is by definition not a
+    // session started outside it (#840). Mid-switch the store still names the
+    // profile being left, so adopting then surfaced that profile's companions,
+    // tracked, for a switch to one with tracking off, whose own launches are
+    // never recorded (#591). The switch's claim lasts until the row commits,
+    // which `isLaunchActiveForGame` alone does not: the row refreshes the
+    // running apps after the sequence ends. Per game, so a game started
+    // outside is still adopted while ANOTHER game launches or switches.
+    if (
+      launchedGameKeys.has(gameKey) ||
+      isLaunchActiveForGame(gameKey) ||
+      isProfileSwitchInFlight(gameKey)
+    ) {
       return
     }
 

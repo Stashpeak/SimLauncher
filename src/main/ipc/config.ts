@@ -38,7 +38,8 @@ import {
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
   isLaunchActiveForGame,
-  publishRunningApps
+  publishRunningApps,
+  releaseProfileSwitch
 } from '../processes'
 import { applyTrayVisibility } from '../tray'
 import { applyRuntimeConfigSettings, getMainWindow, sendToRenderer } from '../window'
@@ -614,6 +615,13 @@ export function registerConfigHandlers(): void {
     if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
       return { success: false, reason: 'profile-missing' }
     }
+    // The switch's claim ends here whatever the answer (#987 criterion 3,
+    // #840): after this handler the store is the truth for the game, written
+    // or not, and a refusal that kept the claim would hold the game while the
+    // row has already given up. First, so every reply below releases it. The
+    // handler is synchronous to the write, so nothing in main can see the
+    // claim gone and the old profile still stored.
+    releaseProfileSwitch(gameKey)
     const storedEntry = getStoredProfiles()[gameKey]
     const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
     // A profile deleted after the menu was drawn gets nothing written. Falling

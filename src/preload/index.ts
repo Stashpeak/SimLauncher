@@ -43,6 +43,8 @@ const electronAPI: ElectronAPI = {
       toProfileId,
       confirmedEntryIds
     ),
+  releaseProfileSwitch: (gameKey: string, token: string) =>
+    ipcRenderer.invoke('release-profile-switch', gameKey, token),
   browsePath: (inputId: string) => ipcRenderer.invoke('browse-path', inputId),
   onAppLaunchError: (cb: (data: unknown) => void) => {
     const handler = (_: unknown, data: unknown) => cb(data)

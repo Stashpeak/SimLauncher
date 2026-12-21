@@ -133,7 +133,12 @@ vi.mock('../../src/main/processes', async () => {
     // No settle window either; ipcLaunch.test.ts covers the refusal (#875).
     getLaunchSettleRefusal: () => undefined,
     getLaunchSettleRemainingMs: () => 0,
-    hasOtherActiveLaunchControllers: state.hasOtherActiveLaunchControllers
+    hasOtherActiveLaunchControllers: state.hasOtherActiveLaunchControllers,
+    // The switch's claim (#987) is pinned in ipcLaunch.test.ts and
+    // profileSwitchClaim.test.ts; these tests are about which entries move.
+    claimProfileSwitch: () => 'switch-claim',
+    armProfileSwitchBackstop: () => {},
+    releaseProfileSwitch: () => {}
   }
 })
 

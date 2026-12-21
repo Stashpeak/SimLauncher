@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getActiveGameProfile, type Game } from '../../lib/config'
 import { ProfileEditor, type UnsavedEditsAction, type UnsavedEditsGuard } from '../ProfileEditor'
 import { useNotify } from '../Notify'
@@ -13,6 +13,7 @@ import { formatKillFailures } from '../../lib/killFailures'
 import { formatStrandedConsentPrompts } from '../../../../shared/strandedConsentPrompts'
 import { formatSkippedLaunchEntries } from '../../lib/skippedLaunchEntries'
 import { getSwitchGameArgsNote } from '../../lib/switchGameArgsNote'
+import { createSwitchClaimHolder } from '../../lib/switchClaim'
 import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../../../../shared/profileSwitch'
 import {
   describeSwitchConfirmation,
@@ -115,6 +116,9 @@ export function GameRow({
   // (CodeRabbit on #1136).
   const [switchInFlight, setSwitchInFlight] = useState(false)
   const switchInFlightRef = useRef(false)
+  // Main holds a switch from its close phase until the commit (#987); this
+  // gives the claim back on every exit that does not reach the commit.
+  const switchClaim = useMemo(() => createSwitchClaimHolder(game.key), [game.key])
   // The switch's question, with the apps it named by the ids main confirms the
   // switch by, so the switch closes only what the user saw (#879).
   const [profileSwitchConfirm, setProfileSwitchConfirm] = useState<{
@@ -261,6 +265,7 @@ export function GameRow({
     try {
       await continueSwitch(nextProfileId, confirmedEntryIds)
     } finally {
+      switchClaim.release()
       switchInFlightRef.current = false
       setSwitchInFlight(false)
     }
@@ -380,7 +385,7 @@ export function GameRow({
           // Read straight after `run`, which takes the lock synchronously, so
           // this is the id of the lock this switch holds.
           ownLaunchRunId = launchLock.read().runId
-          const result = await switching
+          const result = switchClaim.keep(await switching)
           // Close Apps mid-switch cancels the new profile's launch sequence
           // (#670) — the user asked to stop, so this is neither a success nor
           // an error; the switch is not saved and can simply be retried. Main
@@ -470,7 +475,8 @@ export function GameRow({
       // Only the id is sent, never the set read above (#1130). That copy is
       // from before `switchProfileApps`, which can run for seconds, and saving
       // it undid any rename, delete or slot shift saved in the meantime.
-      const committed = await setActiveProfile(nextProfile.id)
+      // Main releases the switch's claim when it answers, either way (#987).
+      const committed = switchClaim.committed(await setActiveProfile(nextProfile.id))
       // Refused: this game is launching after all (main's check, which a reset
       // renderer lock cannot get past), or the profile was deleted meanwhile.
       // Nothing was written, so no "Switched to", and a pending "+" profile is

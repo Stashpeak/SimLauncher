@@ -41,7 +41,7 @@ const switchProfileAppsMock = vi.fn()
 const onRunningStateRefreshMock = vi.fn()
 // The row's half of main's switch claim (#987): every exit that does not reach
 // the commit gives the claim back through this.
-const releaseProfileSwitchMock = vi.fn()
+const releaseProfileSwitchMock = vi.fn().mockResolvedValue(undefined)
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: (...args: unknown[]) => launchProfileMock(...args),

@@ -265,6 +265,13 @@ export interface ProfileSwitchResult extends LaunchResult {
   started?: string[]
   /** `error`: why, as the sentence a Launch shows; absent when Windows did not say. */
   failedToStart?: { name: string; error?: string }[]
+  /**
+   * Main holds the switch from its close phase until the commit (#987). Present
+   * on every reply from that point on. `setActiveProfile` releases it in main;
+   * any exit that does not reach the commit gives it back through
+   * `releaseProfileSwitch`.
+   */
+  switchClaim?: string
 }
 
 export interface KillResult {
@@ -354,6 +361,11 @@ export interface ElectronAPI {
     toProfileId: string,
     confirmedEntryIds: string[]
   ) => Promise<ProfileSwitchResult>
+  /**
+   * Give back the claim a switch's reply carried, when the switch does not
+   * reach `setActiveProfile` (#987). Frees only the claim `token` names.
+   */
+  releaseProfileSwitch: (gameKey: string, token: string) => Promise<void>
   browsePath: (inputId: string) => Promise<BrowsePathResult>
   // The three main-to-renderer push subscriptions. Each registers `cb` for the
   // lifetime of the returned `Unsubscribe` and is consumed by NotifyProvider,

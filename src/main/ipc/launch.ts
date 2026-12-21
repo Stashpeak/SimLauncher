@@ -18,7 +18,9 @@ import {
   type KillResult,
   type LaunchResult,
   type ProfileLaunchEntry,
+  armProfileSwitchBackstop,
   cancelDepartingHandoffs,
+  claimProfileSwitch,
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs,
   getMainLaunchState,
@@ -30,6 +32,7 @@ import {
   launchProfileApps,
   readRunningProcessNames,
   registerActiveLaunch,
+  releaseProfileSwitch,
   resolveRunningConfiguredPaths,
   subscribeRunningApps,
   unregisterActiveLaunch,
@@ -326,6 +329,7 @@ export function registerLaunchHandlers(): void {
       // Close Apps click landing anywhere in that window used to find nothing
       // registered to abort (#716, #670 residual).
       const launchController = registerActiveLaunch(gameKey)
+      let switchClaim: string | undefined
       try {
         // The plan the dialog was built from, asked again now (#876), and
         // BEFORE anything is cancelled or closed, because the switch acts only
@@ -375,13 +379,23 @@ export function registerLaunchHandlers(): void {
           })
         }
 
+        // From here the store names a profile whose apps are being replaced,
+        // until the row commits (#987 criterion 3, #840). Taken while this
+        // switch's controller is still registered, so the two overlap and no
+        // gap opens when the sequence ends. Every reply from here carries it,
+        // through `closePhase`, for the row to give back if it does not commit.
+        switchClaim = claimProfileSwitch(gameKey, event.sender)
+
         // Each killed host left its consent prompt on screen (#809), whether
         // the leaving cancel above or the kill phase got to it.
-        const closePhase = describeClosePhase(
-          entriesToStop,
-          killResult,
-          departedPromptCount + (killResult?.strandedConsentPrompts ?? 0)
-        )
+        const closePhase = {
+          ...describeClosePhase(
+            entriesToStop,
+            killResult,
+            departedPromptCount + (killResult?.strandedConsentPrompts ?? 0)
+          ),
+          switchClaim
+        }
 
         const { processNames: processNamesAfterStop } = await readRunningProcessNames()
         // Re-verified rather than reusing the pre-switch answer: the kill phase
@@ -457,11 +471,27 @@ export function registerLaunchHandlers(): void {
           ...describeStartPhase(launchResult),
           failedCount: (launchResult.failedCount || 0) + (killResult?.failedCount || 0)
         }
+      } catch (err) {
+        // A throw reaches the row as a rejected invoke with no token in it, so
+        // the row could never give this claim back.
+        if (switchClaim) releaseProfileSwitch(gameKey, switchClaim)
+        throw err
       } finally {
         unregisterActiveLaunch(gameKey, launchController)
+        // The claim now waits on the row alone, so its clock starts here and
+        // not when it was taken: the sequence above can run for minutes.
+        if (switchClaim) armProfileSwitchBackstop(gameKey, switchClaim)
       }
     }
   )
+
+  // The row gives back a switch's claim on any exit that does not reach the
+  // commit: a late refusal, a cancel, a thrown error (#987). Only the claim the
+  // token names, so a late release from an older switch frees nothing newer.
+  ipcMain.handle('release-profile-switch', (_event, gameKey: unknown, token: unknown) => {
+    if (validateGameKey(gameKey) || typeof token !== 'string') return
+    releaseProfileSwitch(gameKey as string, token)
+  })
 
   // Read once by the renderer at mount, after it subscribed to the push
   // (#987). A list remounted mid-launch starts from this, not from idle.

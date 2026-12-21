@@ -7,10 +7,11 @@ import type { LaunchOrigin, MainLaunchState, WatcherState } from '../../shared/l
  * A leaf module on purpose: `state.ts` and `spawn.ts` both report into it, and
  * it imports neither, so no import cycle forms between the process modules.
  *
- * Its two facts are owned elsewhere and only mirrored here at the points where
+ * Its facts are owned elsewhere and only mirrored here at the points where
  * they change. The launching game is the key of `state.ts`'s
  * `activeLaunchControllers`, synced by `registerActiveLaunch` and
- * `unregisterActiveLaunch`, the only two writers of that map. The settle
+ * `unregisterActiveLaunch`, the only two writers of that map. The games with a
+ * profile switch held are synced by `switchClaim.ts`, likewise. The settle
  * window lives here outright: `spawn.ts` arms it and reads it back for its
  * refusal, so the deadline main refuses on and the one it pushes are one value.
  */
@@ -27,6 +28,7 @@ let launchingGameKey: string | null = null
 let launchingOrigin: LaunchOrigin | null = null
 let settleUntil: number | null = null
 let settleGameKey: string | null = null
+let switchingGameKeys: string[] = []
 const watchers = new Map<string, WatcherState>()
 let sendToRenderer: SendToRenderer | null = null
 
@@ -48,6 +50,7 @@ export function getMainLaunchState(): MainLaunchState {
     launchingOrigin,
     settleUntil,
     settleGameKey,
+    switchingGameKeys: [...switchingGameKeys],
     watchers: Object.fromEntries(
       Array.from(watchers, ([gameKey, watcher]) => [gameKey, { ...watcher }])
     )
@@ -96,6 +99,23 @@ export function armLaunchSettle(gameKey: string, until: number): void {
 /** The settle deadline in epoch ms, or 0 when none was ever armed. */
 export function getLaunchSettleUntil(): number {
   return settleUntil ?? 0
+}
+
+/**
+ * Mirrors the games whose profile switch main holds, from `switchClaim.ts`,
+ * which owns the claims. Sorted, so the same set is the same state and a claim
+ * that only changed its token pushes nothing.
+ */
+export function setSwitchingGames(gameKeys: Iterable<string>): void {
+  const next = Array.from(gameKeys).sort()
+  if (
+    next.length === switchingGameKeys.length &&
+    next.every((gameKey, index) => gameKey === switchingGameKeys[index])
+  ) {
+    return
+  }
+  switchingGameKeys = next
+  noteLaunchStateChanged()
 }
 
 /**
