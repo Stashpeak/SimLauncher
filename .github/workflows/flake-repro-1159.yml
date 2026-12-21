@@ -28,8 +28,8 @@ jobs:
     env:
       SIMLAUNCHER_DIAG_1159: '1'
       # Only read by the target-repeat modes: repeats the asserting test so a
-      # leaked 2 s poll tick has several chances to land inside it.
-      SIMLAUNCHER_DIAG_1159_REPEATS: '200'
+      # leaked 2 s poll tick has several chances (200 repeats took 1.1 s) to land inside it.
+      SIMLAUNCHER_DIAG_1159_REPEATS: '2000'
       NO_COLOR: '1'
     steps:
       - name: Checkout
