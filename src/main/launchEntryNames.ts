@@ -39,16 +39,24 @@ export function getLaunchEntryName(entry: Pick<ProfileLaunchEntry, 'key' | 'path
  *
  * Two slots can point at one exe with their own names (#357), and a kill result
  * knows only the path. The slot the game's active profile enables wins, so a
- * row's Close Apps names the app the way that game's switch would.
+ * row's Close Apps names the app the way that game's switch would. When that
+ * does not settle it (no slot enabled there, or a tray close of a companion
+ * several profiles share, which has no game), the exe name is used unless every
+ * candidate slot would be called the same. Picking the first slot in config
+ * order would be stable but arbitrary, and a confidently wrong custom name is
+ * worse than the file name, which is at least true of every candidate.
  */
 export function getCompanionName(appPath: string, gameKey?: string): string {
   const slotKeys = Object.entries(getStoredStringRecord('appPaths'))
     .filter(([, slotPath]) => pathsEqual(slotPath, appPath))
     .map(([key]) => key)
-  if (slotKeys.length === 0) {
-    return path.basename(appPath)
-  }
   const profile = gameKey ? getActiveProfileForGame(gameKey) : undefined
-  const key = slotKeys.find((slotKey) => isUtilityEnabled(profile, slotKey)) ?? slotKeys[0]
-  return getLaunchEntryName({ key, path: appPath })
+  const enabledKey = slotKeys.find((slotKey) => isUtilityEnabled(profile, slotKey))
+  if (enabledKey) {
+    return getLaunchEntryName({ key: enabledKey, path: appPath })
+  }
+  // One slot, or several that agree, names it; none, or several that disagree,
+  // leaves the exe's name.
+  const names = new Set(slotKeys.map((key) => getLaunchEntryName({ key, path: appPath })))
+  return names.size === 1 ? [...names][0] : path.basename(appPath)
 }

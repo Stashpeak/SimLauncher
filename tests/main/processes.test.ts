@@ -5188,6 +5188,52 @@ test('a kill failure for a process no slot points at keeps its exe name (#1168)'
   expect(result.failures.map((failure) => failure.appName)).toEqual(['SimHub', 'Elevated.exe'])
 })
 
+// When the game's profile cannot say which of two slots on one exe was meant
+// (neither is enabled there, or a tray close with no game), the first slot in
+// config order would be an arbitrary pick. A wrong custom name is worse than
+// the exe's own, so the exe name stays unless every candidate agrees (#1168).
+test('a kill failure keeps the exe name when slots sharing the exe disagree and none is enabled (#1168)', async () => {
+  const { finalizeKillAttempts } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'simhub', enabled: true }] }]
+      }
+    },
+    appPaths: {
+      customapp1: 'C:/Windows/System32/osk.exe',
+      customapp2: 'C:/Windows/System32/osk.exe',
+      customapp3: 'C:/Tools/Tool.exe',
+      customapp4: 'C:/Tools/Tool.exe'
+    },
+    appNames: { customapp1: 'other osk', customapp2: 'test osk' }
+  })
+  markExistingPath('C:/Windows/System32/osk.exe')
+  markExistingPath('C:/Tools/Tool.exe')
+  processNames.add('osk.exe')
+  processNames.add('tool.exe')
+
+  const elevatedAttempt = (processName: string, appPath: string, gameKey?: string) => ({
+    processName,
+    appPath,
+    gameKey,
+    success: true,
+    notFound: true,
+    accessDenied: false
+  })
+  const result = await finalizeKillAttempts(
+    [
+      elevatedAttempt('osk.exe', 'C:/Windows/System32/osk.exe', 'ac'),
+      elevatedAttempt('osk.exe', 'C:/Windows/System32/osk.exe'),
+      // Both unnamed, so both would be called "Tool": nothing to disagree on.
+      elevatedAttempt('tool.exe', 'C:/Tools/Tool.exe')
+    ],
+    undefined
+  )
+
+  expect(result.failures.map((failure) => failure.appName)).toEqual(['osk.exe', 'osk.exe', 'Tool'])
+})
+
 // #638: a kill failure must be written to main-error.log, not just
 // console.error, so "Open logs folder" has something for it.
 test('killLaunchedApps writes an access-denied kill failure to the on-disk log', async () => {
