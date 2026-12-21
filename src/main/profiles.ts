@@ -4,13 +4,15 @@ import {
   isProfileUtility as isStoredProfileUtility,
   isProfileSet as isStoredProfileSet
 } from '../shared/domain/guards'
+import { isGameRunningUtility } from '../shared/domain/profileUtility'
 import type {
   Profile,
   NamedProfile,
   ProfileSet,
   ProfileEntry,
   ProfileUtility,
-  GamePosition
+  GamePosition,
+  UtilityStartWhen
 } from '../shared/domain/profile'
 import type { ProfileLaunchEntry } from './processes/types'
 import { getStoredStringRecord, store } from './store'
@@ -177,7 +179,45 @@ export function getEnabledUtilityEntries(
     .map((key) => ({ key, path: appPaths[key] }))
 }
 
-function buildProfileLaunchEntries(gameKey: string, profile: StoredNamedProfile) {
+/**
+ * Whether a profile has an app that waits for the game's own process (#987):
+ * switched on, with `startWhen` exactly 'gameRunning'. A disabled app keeps
+ * its group but starts nothing, so it does not count.
+ *
+ * False for every profile written before #987, and for the legacy
+ * flat-boolean shape, which has nowhere to say it: neither "Game position:
+ * First" nor "Launch game with profile" off is consent to wait (criterion 7).
+ *
+ * Membership only, not paths, like `getEnabledUtilitySlotKeys`: a slot whose
+ * executable was cleared still belongs to the group, it just has nothing to
+ * start. Slot validity is the store's job, whose sanitizer drops an id that
+ * is not a configured slot on every save and import.
+ */
+export function hasGameRunningUtilities(profile: StoredProfile): boolean {
+  return (
+    Array.isArray(profile.utilities) &&
+    profile.utilities.some(
+      (utility) =>
+        isStoredProfileUtility(utility) && utility.enabled && isGameRunningUtility(utility)
+    )
+  )
+}
+
+/**
+ * A profile's launch entries, optionally for one phase of a launch (#987).
+ *
+ *   - No phase: every entry, the game where Game position puts it. Exactly
+ *     what every caller got before the phases existed; `startWhen` is not read.
+ *   - 'launch': the game (still placed by Game position) and the apps that
+ *     start with Launch.
+ *   - 'gameRunning': only the apps that wait for the game's own process, in
+ *     their stored order. Never the game: by then it is running.
+ */
+function buildProfileLaunchEntries(
+  gameKey: string,
+  profile: StoredNamedProfile,
+  phase?: UtilityStartWhen
+) {
   const appPaths = getStoredStringRecord('appPaths')
   const gamePaths = getStoredStringRecord('gamePaths')
   const customSlots = store.get('customSlots')
@@ -186,14 +226,25 @@ function buildProfileLaunchEntries(gameKey: string, profile: StoredNamedProfile)
   // launch uses the profile it names, not the stored active one (#861).
   const gameArgs = getEffectiveGameArgs(profile)
   const gameEntry: ProfileLaunchEntry | undefined =
-    profile.launchAutomatically !== false && gamePaths[gameKey]
+    phase !== 'gameRunning' && profile.launchAutomatically !== false && gamePaths[gameKey]
       ? { key: gameKey, path: gamePaths[gameKey], ...(gameArgs ? { args: gameArgs } : {}) }
       : undefined
+  const waitingKeys = new Set(
+    Array.isArray(profile.utilities)
+      ? profile.utilities
+          .filter((utility) => isStoredProfileUtility(utility) && isGameRunningUtility(utility))
+          .map((utility) => utility.id)
+      : []
+  )
+  const inPhase = (entry: ProfileLaunchEntry) =>
+    !phase || waitingKeys.has(entry.key) === (phase === 'gameRunning')
 
   if (gameEntry && getGamePosition(profile) === 'first') {
     entries.push(gameEntry)
   }
-  getEnabledUtilityEntries(profile, appPaths, customSlots).forEach((entry) => entries.push(entry))
+  getEnabledUtilityEntries(profile, appPaths, customSlots)
+    .filter(inPhase)
+    .forEach((entry) => entries.push(entry))
   if (gameEntry && getGamePosition(profile) === 'last') {
     entries.push(gameEntry)
   }
@@ -201,9 +252,12 @@ function buildProfileLaunchEntries(gameKey: string, profile: StoredNamedProfile)
   return entries
 }
 
-export function buildActiveProfileLaunchEntries(gameKey: string): ProfileLaunchEntry[] {
+export function buildActiveProfileLaunchEntries(
+  gameKey: string,
+  phase?: UtilityStartWhen
+): ProfileLaunchEntry[] {
   const profiles = getStoredProfiles()
-  return buildProfileLaunchEntries(gameKey, resolveActiveProfile(profiles[gameKey]))
+  return buildProfileLaunchEntries(gameKey, resolveActiveProfile(profiles[gameKey]), phase)
 }
 
 /**
@@ -301,10 +355,15 @@ function getLeavingSlotKeys(
 
 export function buildNamedProfileLaunchEntries(
   gameKey: string,
-  profileId: string
+  profileId: string,
+  phase?: UtilityStartWhen
 ): ProfileLaunchEntry[] {
   const profiles = getStoredProfiles()
-  return buildProfileLaunchEntries(gameKey, resolveNamedProfile(profiles[gameKey], profileId))
+  return buildProfileLaunchEntries(
+    gameKey,
+    resolveNamedProfile(profiles[gameKey], profileId),
+    phase
+  )
 }
 
 export function getUtilityKeys(customSlots: unknown): string[] {

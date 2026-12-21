@@ -10,9 +10,19 @@
 // the single source of truth; the old names are kept as re-exported aliases in
 // those files so existing importers do not change.
 
+// When a profile's app starts (#987): with Launch, or once the game's own
+// process is running. Also its lifetime: a 'gameRunning' app closes with the
+// game's own process, a 'launch' app with the launcher.
+export type UtilityStartWhen = 'launch' | 'gameRunning'
+
 export interface ProfileUtility {
   id: string
   enabled: boolean
+  // Absent means 'launch', which is what every profile did before #987, and
+  // only 'gameRunning' is ever stored. Read it with `isGameRunningUtility` and
+  // rebuild an entry with `toProfileUtility` (shared/domain/profileUtility.ts),
+  // never field by field, or the field is lost on that path.
+  startWhen?: UtilityStartWhen
 }
 
 // Where the game sits in the launch sequence relative to its utilities. Anything
@@ -38,6 +48,11 @@ export interface Profile {
   // rather than the `!== false` the others use: closing a user's apps is
   // destructive, so absent configuration must never mean "yes".
   closeAppsOnGameExit?: boolean
+  // Start this profile's 'gameRunning' apps when the game is started outside
+  // SimLauncher too (#987). Opt-in, so read as `=== true` like
+  // `closeAppsOnGameExit`. Stored ahead of the feature that reads it, so that
+  // feature needs no schema change and a profile saved in between keeps it.
+  startOnOutsideLaunch?: boolean
   killControlsEnabled?: boolean
   relaunchControlsEnabled?: boolean
   trackedProcessPaths?: string[]

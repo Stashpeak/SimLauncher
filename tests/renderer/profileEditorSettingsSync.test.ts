@@ -36,4 +36,27 @@ describe('syncProfileUtilitiesWithSettings', () => {
     expect(result.utilities.some((utility) => utility.key === 'customapp1')).toBe(true)
     expect(result.profileUtilities).toContainEqual({ id: 'customapp1', enabled: false })
   })
+
+  // #987: the re-sync rebuilds every entry, so a field it does not carry is a
+  // field a Settings change in another window drops from the open editor.
+  test('the settings sync keeps startWhen', () => {
+    const result = syncProfileUtilitiesWithSettings(
+      [
+        { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+        { id: 'simhub', enabled: true },
+        { id: 'customapp1', enabled: false, startWhen: 'gameRunning' }
+      ],
+      2,
+      { customapp1: 'C:/Apps/Overlay.exe', customapp2: 'C:/Apps/Second.exe' },
+      {}
+    )
+
+    expect(result.profileUtilities.slice(0, 3)).toEqual([
+      { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+      { id: 'simhub', enabled: true },
+      { id: 'customapp1', enabled: false, startWhen: 'gameRunning' }
+    ])
+    // A slot the profile has never seen starts with Launch, as every app did.
+    expect(result.profileUtilities).toContainEqual({ id: 'customapp2', enabled: false })
+  })
 })

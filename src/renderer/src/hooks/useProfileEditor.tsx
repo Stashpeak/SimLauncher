@@ -27,6 +27,7 @@ import { syncProfileUtilitiesWithSettings } from '../lib/profileEditorSettingsSy
 import { formatSkippedLaunchEntries } from '../lib/skippedLaunchEntries'
 import { getProfileSavedToast } from '../lib/secondaryCompanionOverlap'
 import { getExePathRejectReason } from '../../../shared/path'
+import { toProfileUtility } from '../../../shared/domain/profileUtility'
 import {
   MAX_LAUNCH_ARGS_LENGTH,
   getLaunchArgsRejectReason,
@@ -310,12 +311,14 @@ export function useProfileEditor({
       // off and back on (which changes its array position) doesn't leave
       // a spurious dirty=true when the enabled/disabled state is identical
       // to the last-saved snapshot.
+      // Entries go through toProfileUtility so a change of group (#987) is an
+      // edit too, once the editor has a control for it.
       profileUtilities: [
-        ...profileUtilities.filter((u) => u.enabled).map((u) => ({ id: u.id, enabled: true })),
+        ...profileUtilities.filter((u) => u.enabled).map(toProfileUtility),
         ...profileUtilities
           .filter((u) => !u.enabled)
           .sort((a, b) => a.id.localeCompare(b.id))
-          .map((u) => ({ id: u.id, enabled: false }))
+          .map(toProfileUtility)
       ],
       launchAutomatically,
       // Normalized, so a trailing space typed and deleted again reads clean.
@@ -640,10 +643,8 @@ export function useProfileEditor({
       const updatedProfile = {
         ...activeProfile,
         name: normalizedProfileName,
-        utilities: profileUtilities.map((utility) => ({
-          id: utility.id,
-          enabled: utility.enabled
-        })),
+        // Every field of each entry, `startWhen` included (#987).
+        utilities: profileUtilities.map(toProfileUtility),
         launchAutomatically,
         // Written even when empty: the spread above would otherwise bring the
         // stored value back after the user cleared the field. The store drops

@@ -139,3 +139,32 @@ test('migrateProfilesToNamedSets creates a default profile when a stored profile
     }
   })
 })
+
+// #987: the migration wraps a bare profile into a named set and keeps an
+// existing utilities array as it is. It must not rebuild the entries, or a
+// utility that waits for the game would come out of it starting with Launch.
+test('migrateProfilesToNamedSets keeps a utility startWhen (#987)', async () => {
+  storeData.customSlots = 1
+  storeData.profileSetsMigrated = false
+  const utilities = [
+    { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+    { id: 'simhub', enabled: true }
+  ]
+  storeData.profiles = {
+    ac: { utilities: utilities.map((utility) => ({ ...utility })) },
+    acc: {
+      activeProfileId: 'race',
+      profiles: [{ id: 'race', name: 'Race', utilities: utilities.map((u) => ({ ...u })) }]
+    }
+  }
+
+  const { migrateProfilesToNamedSets } = await loadMigratorModule()
+  migrateProfilesToNamedSets()
+
+  const migrated = storeData.profiles as Record<
+    string,
+    { profiles: Array<{ utilities: unknown[] }> }
+  >
+  expect(migrated.ac.profiles[0].utilities).toEqual(utilities)
+  expect(migrated.acc.profiles[0].utilities).toEqual(utilities)
+})

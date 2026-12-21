@@ -5,6 +5,7 @@ import Store from 'electron-store'
 
 import { BUILT_IN_UTILITY_KEYS, KNOWN_GAME_KEYS } from '../shared/domain/registries'
 import { MAX_CUSTOM_SLOTS, getCustomSlotNumberFromKey } from '../shared/domain/slots'
+import { sanitizeProfileUtilities } from '../shared/domain/profileUtility'
 import {
   getLaunchArgsRejectReason,
   getStorableLaunchArgs,
@@ -41,6 +42,7 @@ const PROFILE_BOOLEAN_KEYS = [
   'launchAutomatically',
   'trackingEnabled',
   'closeAppsOnGameExit',
+  'startOnOutsideLaunch',
   'killControlsEnabled',
   'relaunchControlsEnabled'
 ]
@@ -539,36 +541,6 @@ function sanitizeTrackedProcessPaths(value: unknown) {
   })
 
   return safePaths.length > 0 ? safePaths : undefined
-}
-
-function sanitizeProfileUtilities(value: unknown, utilityKeys: Set<string>) {
-  if (!Array.isArray(value)) {
-    return undefined
-  }
-
-  const utilities: Array<{ id: string; enabled: boolean }> = []
-  const seen = new Set<string>()
-
-  value.forEach((entry) => {
-    if (!isRecord(entry)) {
-      return
-    }
-
-    const id = entry.id
-    const enabled = entry.enabled
-
-    if (
-      typeof id === 'string' &&
-      utilityKeys.has(id) &&
-      typeof enabled === 'boolean' &&
-      !seen.has(id)
-    ) {
-      utilities.push({ id, enabled })
-      seen.add(id)
-    }
-  })
-
-  return utilities.length > 0 ? utilities : undefined
 }
 
 function sanitizeProfileFields(profile: Record<string, unknown>, utilityKeys: Set<string>) {

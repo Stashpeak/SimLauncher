@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 const storeData: Record<string, unknown> = {}
 
@@ -44,6 +44,7 @@ import {
   getNamedProfileLeavingKeys,
   getProfileLaunchEntryId,
   getProfileTrackablePaths,
+  hasGameRunningUtilities,
   resolveActiveProfile,
   type StoredProfileEntry
 } from '../../src/main/profiles'
@@ -373,4 +374,208 @@ test('getNamedProfileLeavingKeys names the slots only the outgoing profile enabl
   expect(getNamedProfileLeavingKeys('iracing', 'quiet', 'loud')).toEqual(['customapp1'])
   expect(getNamedProfileLeavingKeys('iracing', 'loud', 'quiet')).toEqual([])
   expect(getNamedProfileLeavingKeys('iracing', 'quiet', 'quiet')).toEqual([])
+})
+
+// #987: a profile's apps split into the ones that start with Launch and the
+// ones that wait for the game's own process. Nothing calls a phase yet, so the
+// first test pins that every existing caller still gets exactly what it got
+// before: the snapshots were written against the 1.3.1 code (main at 153b57d).
+describe('launch phases (#987)', () => {
+  function seedSplitProfile(profileFields: Record<string, unknown>) {
+    storeData.gamePaths = { ac: 'C:/Games/ContentManager.exe' }
+    storeData.appPaths = {
+      garage61: 'C:/Tools/Garage61.exe',
+      simhub: 'C:/Tools/SimHub.exe',
+      crewchief: 'C:/Tools/CrewChief.exe',
+      customapp1: 'C:/Tools/Overlay.exe'
+    }
+    storeData.customSlots = 1
+    storeData.profiles = {
+      ac: {
+        activeProfileId: 'vr',
+        profiles: [
+          {
+            id: 'vr',
+            name: 'VR',
+            gameArgs: '-vr',
+            utilities: [
+              { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+              { id: 'simhub', enabled: true },
+              { id: 'customapp1', enabled: true, startWhen: 'gameRunning' },
+              { id: 'garage61', enabled: false }
+            ],
+            ...profileFields
+          }
+        ]
+      }
+    }
+  }
+
+  const keys = (entries: { key: string }[]) => entries.map((entry) => entry.key)
+
+  test('without a phase every entry is returned as today', () => {
+    seedSplitProfile({ gamePosition: 'first' })
+    expect(buildActiveProfileLaunchEntries('ac')).toMatchInlineSnapshot(`
+      [
+        {
+          "args": "-vr",
+          "key": "ac",
+          "path": "C:/Games/ContentManager.exe",
+        },
+        {
+          "key": "crewchief",
+          "path": "C:/Tools/CrewChief.exe",
+        },
+        {
+          "key": "simhub",
+          "path": "C:/Tools/SimHub.exe",
+        },
+        {
+          "key": "customapp1",
+          "path": "C:/Tools/Overlay.exe",
+        },
+      ]
+    `)
+    expect(buildNamedProfileLaunchEntries('ac', 'vr')).toEqual(
+      buildActiveProfileLaunchEntries('ac')
+    )
+
+    seedSplitProfile({ gamePosition: 'last' })
+    expect(buildActiveProfileLaunchEntries('ac')).toMatchInlineSnapshot(`
+      [
+        {
+          "key": "crewchief",
+          "path": "C:/Tools/CrewChief.exe",
+        },
+        {
+          "key": "simhub",
+          "path": "C:/Tools/SimHub.exe",
+        },
+        {
+          "key": "customapp1",
+          "path": "C:/Tools/Overlay.exe",
+        },
+        {
+          "args": "-vr",
+          "key": "ac",
+          "path": "C:/Games/ContentManager.exe",
+        },
+      ]
+    `)
+    expect(buildNamedProfileLaunchEntries('ac', 'vr')).toEqual(
+      buildActiveProfileLaunchEntries('ac')
+    )
+  })
+
+  test('phase launch returns the game and the with-Launch utilities in order', () => {
+    seedSplitProfile({
+      gamePosition: 'first',
+      utilities: [
+        { id: 'simhub', enabled: true },
+        { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+        { id: 'garage61', enabled: true }
+      ]
+    })
+    expect(keys(buildActiveProfileLaunchEntries('ac', 'launch'))).toEqual([
+      'ac',
+      'simhub',
+      'garage61'
+    ])
+    // The game keeps its arguments in its phase.
+    expect(buildActiveProfileLaunchEntries('ac', 'launch')[0]).toEqual({
+      key: 'ac',
+      path: 'C:/Games/ContentManager.exe',
+      args: '-vr'
+    })
+
+    seedSplitProfile({
+      gamePosition: 'last',
+      utilities: [
+        { id: 'simhub', enabled: true },
+        { id: 'crewchief', enabled: true, startWhen: 'gameRunning' },
+        { id: 'garage61', enabled: true }
+      ]
+    })
+    expect(keys(buildActiveProfileLaunchEntries('ac', 'launch'))).toEqual([
+      'simhub',
+      'garage61',
+      'ac'
+    ])
+    expect(keys(buildNamedProfileLaunchEntries('ac', 'vr', 'launch'))).toEqual([
+      'simhub',
+      'garage61',
+      'ac'
+    ])
+  })
+
+  test('phase gameRunning never returns the game', () => {
+    for (const gamePosition of ['first', 'last']) {
+      seedSplitProfile({ gamePosition })
+      // Stored order, and a disabled app is not started in either phase.
+      expect(keys(buildActiveProfileLaunchEntries('ac', 'gameRunning'))).toEqual([
+        'crewchief',
+        'customapp1'
+      ])
+      expect(keys(buildNamedProfileLaunchEntries('ac', 'vr', 'gameRunning'))).toEqual([
+        'crewchief',
+        'customapp1'
+      ])
+    }
+  })
+
+  test('gamePosition first with launchAutomatically off is not read as consent to wait', () => {
+    // A 1.3.1 profile: nothing in it says "wait for the game".
+    seedSplitProfile({
+      gamePosition: 'first',
+      launchAutomatically: false,
+      utilities: [
+        { id: 'simhub', enabled: true },
+        { id: 'crewchief', enabled: true }
+      ]
+    })
+    const profile = resolveActiveProfile(
+      (storeData.profiles as Record<string, StoredProfileEntry>).ac
+    )
+
+    expect(hasGameRunningUtilities(profile)).toBe(false)
+    expect(buildActiveProfileLaunchEntries('ac', 'gameRunning')).toEqual([])
+    expect(keys(buildActiveProfileLaunchEntries('ac', 'launch'))).toEqual(['simhub', 'crewchief'])
+    expect(buildActiveProfileLaunchEntries('ac', 'launch')).toEqual(
+      buildActiveProfileLaunchEntries('ac')
+    )
+  })
+
+  test('a legacy flat-boolean profile starts everything with Launch', () => {
+    storeData.gamePaths = { ac: 'C:/Games/acs.exe' }
+    storeData.appPaths = { simhub: 'C:/Tools/SimHub.exe' }
+    storeData.customSlots = 1
+    storeData.profiles = { ac: { simhub: true } }
+
+    expect(keys(buildActiveProfileLaunchEntries('ac', 'launch'))).toEqual(['ac', 'simhub'])
+    expect(buildActiveProfileLaunchEntries('ac', 'gameRunning')).toEqual([])
+    expect(hasGameRunningUtilities({ simhub: true })).toBe(false)
+  })
+
+  test('hasGameRunningUtilities counts only an enabled app that waits for the game', () => {
+    expect(hasGameRunningUtilities({})).toBe(false)
+    expect(hasGameRunningUtilities({ utilities: [{ id: 'simhub', enabled: true }] })).toBe(false)
+    expect(
+      hasGameRunningUtilities({
+        utilities: [{ id: 'crewchief', enabled: false, startWhen: 'gameRunning' }]
+      })
+    ).toBe(false)
+    expect(
+      hasGameRunningUtilities({
+        utilities: [{ id: 'crewchief', enabled: true, startWhen: 'launch' }]
+      })
+    ).toBe(false)
+    expect(
+      hasGameRunningUtilities({
+        utilities: [
+          { id: 'simhub', enabled: true },
+          { id: 'crewchief', enabled: true, startWhen: 'gameRunning' }
+        ]
+      })
+    ).toBe(true)
+  })
 })
