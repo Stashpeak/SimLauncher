@@ -17,9 +17,6 @@ import type { MainLaunchState } from '../../src/shared/launchState'
 
 type Listener = () => void
 
-/** Every game a test here claims, so `afterEach` can release them all. */
-const GAME_KEYS = ['ac', 'iracing'] as const
-
 /** The two members of a WebContents the claim uses, plus a way to destroy it. */
 function createOwner(id: number) {
   const destroyedListeners: Listener[] = []
@@ -44,12 +41,21 @@ async function load() {
     send.mock.calls
       .filter(([channel]) => channel === 'launch-state-changed')
       .map(([, payload]) => payload as MainLaunchState)
-  const claimFor = (gameKey: string, owner: Owner, incomingProfileId = 'incoming') =>
-    claim.claimProfileSwitch(gameKey, owner as unknown as WebContents, incomingProfileId)
+  // Every claim a test takes, so `afterEach` can release each by its token.
+  const taken: [gameKey: string, token: string][] = []
+  const claimFor = (gameKey: string, owner: Owner, incomingProfileId = 'incoming') => {
+    const token = claim.claimProfileSwitch(
+      gameKey,
+      owner as unknown as WebContents,
+      incomingProfileId
+    )
+    taken.push([gameKey, token])
+    return token
+  }
   // Set before any claim, as `running.ts` sets it at load.
   const abandoned = vi.fn()
   claim.setProfileSwitchAbandonedHandler(abandoned)
-  return { launchState, claim, pushes, claimFor, abandoned }
+  return { launchState, claim, pushes, claimFor, abandoned, taken }
 }
 
 let loaded: Awaited<ReturnType<typeof load>>
@@ -62,7 +68,7 @@ beforeEach(async () => {
 // whatever the test did, which clears it, so nothing ticks into the next test
 // (the #1159 leak shape, fixed for the running-apps poll by #1170).
 afterEach(() => {
-  GAME_KEYS.forEach((gameKey) => loaded.claim.releaseProfileSwitch(gameKey))
+  loaded.taken.forEach(([gameKey, token]) => loaded.claim.releaseProfileSwitch(gameKey, token))
   vi.useRealTimers()
 })
 
@@ -100,18 +106,26 @@ test('a release with another token leaves the claim alone', () => {
   expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
 })
 
-// The commit releases without a token: once `set-active-profile` has answered,
-// the store is the truth for that game, whoever claimed it.
-test('a release without a token frees any claim for that game, and only that game', () => {
-  const { claim, claimFor } = loaded
+// The commit names its claim too (CodeRabbit on #1176). A row that remounted
+// mid-switch can start a second switch of the same game; the first switch's
+// commit then arrives with the token it was given, and must leave the second
+// claim held, or the second switch's apps run with the scan reading a store
+// that is about to change (#840).
+test("an older switch's commit leaves the newer claim of the same game held", () => {
+  const { claim, claimFor, abandoned } = loaded
   const owner = createOwner(1)
-  claimFor('ac', owner)
+  const older = claimFor('ac', owner, 'loud')
+  const newer = claimFor('ac', owner, 'quiet')
   claimFor('iracing', owner)
 
-  claim.releaseProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', older)
+  expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
 
+  claim.commitProfileSwitch('ac', newer)
   expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
+  // Only that game's claim, and quietly.
   expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+  expect(abandoned).not.toHaveBeenCalled()
 })
 
 test("a claim change shows in main's launch state and is pushed", () => {
@@ -144,7 +158,7 @@ test('a release that frees nothing neither bumps nor pushes', () => {
   const pushCount = pushes().length
 
   claim.releaseProfileSwitch('ac', 'not-the-token')
-  claim.releaseProfileSwitch('iracing')
+  claim.releaseProfileSwitch('iracing', token)
 
   expect(launchState.getMainLaunchState().revision).toBe(revision)
   expect(pushes()).toHaveLength(pushCount)
@@ -265,11 +279,11 @@ test('a claim names the profile its game is switching to, until it ends', () => 
 
   // A newer switch of the same game names its own target, and the older
   // token's late release leaves it standing.
-  claimFor('ac', owner, 'quiet')
+  const second = claimFor('ac', owner, 'quiet')
   claim.releaseProfileSwitch('ac', first)
   expect(claim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
 
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', second)
   expect(claim.getProfileSwitchIncomingProfileId('ac')).toBeUndefined()
 })
 
@@ -283,12 +297,11 @@ test('every end without a commit calls the abandoned handler, and nothing else d
   const owner = createOwner(1)
 
   // Committed, replaced, or a release that frees nothing: no call.
-  claimFor('ac', owner)
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', claimFor('ac', owner))
   const replaced = claimFor('ac', owner)
   const current = claimFor('ac', owner)
   claim.releaseProfileSwitch('ac', replaced)
-  claim.releaseProfileSwitch('iracing')
+  claim.releaseProfileSwitch('iracing', current)
   expect(abandoned).not.toHaveBeenCalled()
 
   // The row's release with its token (a cancel, a late refusal, an error).
@@ -310,12 +323,12 @@ test('every end without a commit calls the abandoned handler, and nothing else d
 
 // The commit is the one end that stays quiet: `set-active-profile` publishes
 // itself, with the store already naming what the claim did.
-test('a commit frees the claim, without a token and without the handler', () => {
+test('a commit frees its claim without the handler', () => {
   const { claim, claimFor, abandoned } = loaded
-  claimFor('ac', createOwner(1))
+  const token = claimFor('ac', createOwner(1))
   claimFor('iracing', createOwner(1))
 
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', token)
 
   expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
   expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)

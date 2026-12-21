@@ -217,13 +217,16 @@ beforeEach(() => {
 })
 
 // Every switch that gets past its close phase hands out a claim and arms its
-// 60 s backstop when it replies (#987). Released here, which clears the timer,
-// so no test leaves one ticking into the next (the #1159 leak shape #1170 fixed
-// for the running-apps poll). Imported now, before the next test resets the
-// module registry, so it is the instance this test's handlers used.
-afterEach(async () => {
-  const { releaseProfileSwitch } = await import('../../src/main/processes/switchClaim')
-  releaseProfileSwitch('iracing')
+// 60 s backstop when it replies (#987). Ended here, which clears the timer, so
+// no test leaves one ticking into the next (the #1159 leak shape #1170 fixed for
+// the running-apps poll). Through the window going away, the one end that needs
+// no token: each listener belongs to the module instance this test's handlers
+// used.
+afterEach(() => {
+  sender.once.mock.calls
+    .filter(([eventName]) => eventName === 'destroyed')
+    .forEach(([, listener]) => (listener as () => void)())
+  sender.once.mockClear()
   vi.useRealTimers()
 })
 

@@ -1051,8 +1051,8 @@ describe('the row gives back the switch claim on every exit that does not commit
     consoleError.mockRestore()
   })
 
-  // Main released it when it answered the commit, either way, so the row sends
-  // nothing more.
+  // The commit carries the claim, and main ends it when it answers, either way,
+  // so the row sends nothing more.
   test.each([
     ['commits', { success: true, profileSet: PROFILE_SET }],
     [
@@ -1076,7 +1076,9 @@ describe('the row gives back the switch claim on every exit that does not commit
 
     await confirmClosingSwitch()
 
-    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+    // With its own claim, so main ends that one and no newer switch's
+    // (CodeRabbit on #1176).
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race', CLAIM)
     expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
   })
 

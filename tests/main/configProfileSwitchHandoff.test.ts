@@ -702,16 +702,20 @@ describe('set-active-profile ends the switch claim (#987)', () => {
   const owner = { id: 1, once: vi.fn() } as unknown as WebContents
   const abandoned = vi.fn()
 
-  // On the instance the test just loaded, as `running.ts` would at load.
-  function holdClaim(gameKey: string): void {
+  const held: [gameKey: string, token: string][] = []
+
+  // The handler on the instance the test just loaded, as `running.ts` sets it
+  // at load. Returns the token, which the row sends with its commit.
+  function holdClaim(gameKey: string, incomingProfileId = 'loud'): string {
     abandoned.mockClear()
     switchClaim.setProfileSwitchAbandonedHandler(abandoned)
-    switchClaim.claimProfileSwitch(gameKey, owner, 'loud')
+    const token = switchClaim.claimProfileSwitch(gameKey, owner, incomingProfileId)
+    held.push([gameKey, token])
+    return token
   }
 
   afterEach(() => {
-    switchClaim.releaseProfileSwitch('ac')
-    switchClaim.releaseProfileSwitch('acc')
+    held.splice(0).forEach(([gameKey, token]) => switchClaim.releaseProfileSwitch(gameKey, token))
   })
 
   test('when it commits', async () => {
@@ -719,9 +723,9 @@ describe('set-active-profile ends the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    holdClaim('ac')
+    const token = holdClaim('ac')
 
-    const reply = await invoke('set-active-profile', 'ac', 'loud')
+    const reply = await invoke('set-active-profile', 'ac', 'loud', token)
 
     expect(reply).toMatchObject({ success: true })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
@@ -734,9 +738,9 @@ describe('set-active-profile ends the switch claim (#987)', () => {
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
     state.registerActiveLaunch('ac')
-    holdClaim('ac')
+    const token = holdClaim('ac')
 
-    const reply = await invoke('set-active-profile', 'ac', 'loud')
+    const reply = await invoke('set-active-profile', 'ac', 'loud', token)
 
     expect(reply).toMatchObject({ success: false, reason: 'launch-active' })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
@@ -748,9 +752,9 @@ describe('set-active-profile ends the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    holdClaim('ac')
+    const token = holdClaim('ac')
 
-    const reply = await invoke('set-active-profile', 'ac', 'deleted')
+    const reply = await invoke('set-active-profile', 'ac', 'deleted', token)
 
     expect(reply).toMatchObject({ success: false, reason: 'profile-missing' })
     expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
@@ -762,11 +766,52 @@ describe('set-active-profile ends the switch claim (#987)', () => {
       appPaths: APP_PATHS,
       profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
     })
-    holdClaim('acc')
+    const token = holdClaim('acc')
 
-    await invoke('set-active-profile', 'ac', 'loud')
+    await invoke('set-active-profile', 'ac', 'loud', token)
 
     expect(switchClaim.isProfileSwitchInFlight('acc')).toBe(true)
+  })
+
+  // CodeRabbit on #1176. A row that remounts mid-switch can start a second
+  // switch of the same game once the first one's sequence ended without a
+  // settle window (a switch that only closes apps). The first switch's commit
+  // still arrives afterwards. Ending whatever claim the game held would end
+  // the second switch's, and its apps would run with the scan reading a store
+  // that names neither profile it is moving between (#840).
+  test("but not a newer switch's claim of the same game, committed or refused", async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    const older = holdClaim('ac', 'loud')
+    const newer = holdClaim('ac', 'quiet')
+
+    const committed = await invoke('set-active-profile', 'ac', 'loud', older)
+    const refused = await invoke('set-active-profile', 'ac', 'deleted', older)
+
+    expect(committed).toMatchObject({ success: true })
+    expect(refused).toMatchObject({ success: false, reason: 'profile-missing' })
+    expect(switchClaim.getProfileSwitchIncomingProfileId('ac')).toBe('quiet')
+    expect(abandoned).not.toHaveBeenCalled()
+
+    await invoke('set-active-profile', 'ac', 'quiet', newer)
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+  })
+
+  // A switch with nothing to move never claims, so its commit carries no
+  // token, and it must not end a claim some other switch holds.
+  test('and a commit with no token ends none', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    holdClaim('ac')
+
+    const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+    expect(reply).toMatchObject({ success: true })
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(true)
   })
 })
 

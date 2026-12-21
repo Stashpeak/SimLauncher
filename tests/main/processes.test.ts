@@ -10878,10 +10878,10 @@ test('a switch to a profile with tracking off never surfaces its companions mid-
     expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe'])
   )
 
-  claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'quiet')
   const midSwitch = await surfacedPaths(getRunningApps)
   commitStoredProfile('ac', 'quiet')
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', token)
   const committed = await surfacedPaths(getRunningApps)
 
   expect(midSwitch).not.toContain('C:/Tools/SimHub.exe')
@@ -10899,10 +10899,10 @@ test('a switch between tracked profiles keeps a game started outside visible thr
   const claim = await import('../../src/main/processes/switchClaim')
   startedOutsideSimLauncher()
 
-  claim.claimProfileSwitch('ac', switchOwner, 'crew')
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'crew')
   const midSwitch = await surfacedPaths(getRunningApps)
   commitStoredProfile('ac', 'crew')
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', token)
 
   expect(midSwitch).toEqual(expect.arrayContaining(['C:/Games/acs.exe', 'C:/Tools/SimHub.exe']))
   expect(midSwitch).toEqual(await surfacedPaths(getRunningApps))
@@ -11034,11 +11034,11 @@ test('a launched app both profiles share stays in the strip until the commit (#8
   await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
   markRunning('C:/Tools/SimHub.exe', '2000')
 
-  claim.claimProfileSwitch('ac', switchOwner, 'quiet')
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'quiet')
   const midSwitch = await surfacedPaths(getRunningApps)
   const recordsMidSwitch = runningProcesses.size
   commitStoredProfile('ac', 'quiet')
-  claim.commitProfileSwitch('ac')
+  claim.commitProfileSwitch('ac', token)
   const committed = await surfacedPaths(getRunningApps)
 
   expect(midSwitch).toEqual(['C:/Tools/SimHub.exe'])
