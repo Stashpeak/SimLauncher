@@ -173,11 +173,25 @@ describeWindows('findProcessesByName against the real PowerShell host (#674)', (
       // The collision, against live data. Same image name, a path nothing is
       // at. `unknown` would be a failure here too: this process IS readable, so
       // the rule has the evidence to decide.
+      //
+      // Decided on THIS process only. The enumeration returns every process
+      // with the runner's image name, and one that starts or exits while WMI
+      // reads the list comes back with no path in an interactive session,
+      // which makes `unknown` the correct answer for the whole set (#1159).
+      // Measured on windows-latest: a loop of `node -e 0` beside this file
+      // failed this case in 8 of 30 runs, every time on a node.exe with a null
+      // path in session 2. The suite can start such processes itself, for
+      // example `spawnSync(process.execPath)` in tests/ci/mainModule.test.ts,
+      // so asserting on the whole set was asserting on the machine.
       const self = path.basename(process.execPath).toLowerCase()
       const { instances, succeeded } = await findProcessesByName([self])
+      const mine = instances.filter((instance) => instance.processId === process.pid)
 
       expect(succeeded).toBe(true)
-      expect(resolveConfiguredPathState(instances, `C:/SimLauncher-No-Such-Dir/${self}`)).toBe(
+      expect(mine, `instances: ${JSON.stringify(instances)}`).toEqual([
+        expect.objectContaining({ executablePath: expect.any(String) })
+      ])
+      expect(resolveConfiguredPathState(mine, `C:/SimLauncher-No-Such-Dir/${self}`)).toBe(
         'not-running'
       )
     },

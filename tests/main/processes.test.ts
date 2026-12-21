@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import path from 'path'
 
 import { commandLineToArgv } from './commandLineToArgv'
@@ -847,6 +847,7 @@ async function loadProcessModules() {
   const spawnModule = await import('../../src/main/processes/spawn')
   const killModule = await import('../../src/main/processes/kill')
   const stateModule = await import('../../src/main/processes/state')
+  const runningModule = await import('../../src/main/processes/running')
 
   return {
     launchProfileApps: spawnModule.launchProfileApps,
@@ -872,7 +873,12 @@ async function loadProcessModules() {
     getRunningApps: (await import('../../src/main/processes/running')).getRunningApps,
     collectRunningAppsSnapshot: (await import('../../src/main/processes/running'))
       .collectRunningAppsSnapshot,
-    subscribeRunningApps: (await import('../../src/main/processes/running')).subscribeRunningApps,
+    // Wrapped so the afterEach below can unsubscribe, which is what stops this
+    // instance's running-apps poll. See `runningAppsUnsubscribes` (#1159).
+    subscribeRunningApps: (webContents: WebContents) => {
+      runningAppsUnsubscribes.push(() => runningModule.unsubscribeRunningApps(webContents))
+      return runningModule.subscribeRunningApps(webContents)
+    },
     publishRunningApps: (await import('../../src/main/processes/running')).publishRunningApps
   }
 }
@@ -907,6 +913,30 @@ const sender = {
   isDestroyed: () => false,
   send: vi.fn()
 } as unknown as WebContents & { send: ReturnType<typeof vi.fn> }
+
+/**
+ * One unsubscribe per `subscribeRunningApps` call of the current test.
+ *
+ * Subscribing starts the running-apps poll, a real `setTimeout` that
+ * reschedules itself (2 s, or 12 s when idle) for as long as a subscriber is
+ * left. Every test loads fresh module instances (`vi.resetModules`), so nothing
+ * ever stopped the poll of an earlier test's instance: it kept ticking for the
+ * rest of the file, reading the fixtures of whatever test was running at the
+ * time (they are module-level and shared), and the enumeration it started
+ * landed in that test's `execFileCalls`.
+ *
+ * That is the leak behind #1159, where "a close with nothing surviving runs no
+ * enumeration" saw one `powershell.exe` call. Measured on windows-latest before
+ * this hook: 173 of 174 runs of this file had calls from an earlier test's
+ * instance, 24 of them a `powershell.exe` enumeration in another test, and
+ * every one came from one of the eight tests that subscribe. Filtering
+ * `execFileCalls` in the asserting test would only have hidden it.
+ */
+const runningAppsUnsubscribes: (() => void)[] = []
+
+afterEach(() => {
+  runningAppsUnsubscribes.splice(0).forEach((unsubscribe) => unsubscribe())
+})
 
 beforeEach(async () => {
   const {
