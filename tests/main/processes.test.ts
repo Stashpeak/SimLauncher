@@ -7284,6 +7284,89 @@ test('getLaunchSettleRemainingMs counts down the window a launch armed (#875)', 
   dateNow.mockRestore()
 })
 
+// #987 criterion 4: main pushes its launch state so a remounted game list can
+// show a launch it did not start. Main's own settle deadline is the one pushed,
+// as epoch ms, with the game that armed it: the renderer's settle lock carries
+// the game, and a row tells its own settle from another game's by it.
+test('a launch that started something pushes its start, its settle window and its end (#987)', async () => {
+  const dateNow = vi.spyOn(Date, 'now')
+  dateNow.mockReturnValue(10_000)
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps } = await loadProcessModules()
+  const launchState = await import('../../src/main/processes/launchState')
+  const send = vi.fn()
+  launchState.initLaunchState(send)
+
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'])
+
+  expect(send.mock.calls.map(([channel]) => channel)).toEqual([
+    'launch-state-changed',
+    'launch-state-changed',
+    'launch-state-changed'
+  ])
+  expect(send.mock.calls.map(([, payload]) => payload)).toEqual([
+    expect.objectContaining({ revision: 2, launchingGameKey: 'ac', settleUntil: null }),
+    expect.objectContaining({
+      revision: 3,
+      launchingGameKey: 'ac',
+      settleUntil: 20_000,
+      settleGameKey: 'ac'
+    }),
+    expect.objectContaining({
+      revision: 4,
+      launchingGameKey: null,
+      settleUntil: 20_000,
+      settleGameKey: 'ac'
+    })
+  ])
+
+  dateNow.mockRestore()
+})
+
+test('settleUntil is an epoch deadline 10 s after a launch that started something (#987)', async () => {
+  const dateNow = vi.spyOn(Date, 'now')
+  dateNow.mockReturnValue(1_700_000_000_000)
+  markExistingPath('C:/Tools/SimHub.exe')
+  const { launchProfileApps, getLaunchSettleRemainingMs } = await loadProcessModules()
+  const { getMainLaunchState } = await import('../../src/main/processes/launchState')
+
+  await launchProfileApps(sender, 'iracing', ['C:/Tools/SimHub.exe'])
+
+  expect(getMainLaunchState()).toMatchObject({
+    launchingGameKey: null,
+    settleUntil: 1_700_000_010_000,
+    settleGameKey: 'iracing'
+  })
+  // The refusal reads the same deadline the renderer is sent.
+  expect(getLaunchSettleRemainingMs(1_700_000_004_000)).toBe(6_000)
+
+  dateNow.mockRestore()
+})
+
+// The relaunch and switch handlers register their controller before their own
+// scans (#716). From that moment the game is launching for every window, and
+// the launch they then run under it is the same launch, not a second one.
+test('a controller registered before the launch shows launching once, until the sequence ends (#987)', async () => {
+  markExistingPath('C:/Tools/SimHub.exe')
+  processNames.add('simhub.exe')
+  const { launchProfileApps, registerActiveLaunch, unregisterActiveLaunch } =
+    await loadProcessModules()
+  const launchState = await import('../../src/main/processes/launchState')
+  const send = vi.fn()
+  launchState.initLaunchState(send)
+
+  const controller = registerActiveLaunch('ac')
+  expect(launchState.getMainLaunchState().launchingGameKey).toBe('ac')
+  await launchProfileApps(sender, 'ac', ['C:/Tools/SimHub.exe'], { controller })
+  unregisterActiveLaunch('ac', controller)
+
+  // Nothing started, so no settle window: one push for the start, one for the end.
+  expect(send.mock.calls.map(([, payload]) => payload)).toEqual([
+    expect.objectContaining({ revision: 2, launchingGameKey: 'ac' }),
+    expect.objectContaining({ revision: 3, launchingGameKey: null, settleUntil: null })
+  ])
+})
+
 test('launchBlockedUntil is not set when no apps were actually launched (#342)', async () => {
   const dateNow = vi.spyOn(Date, 'now')
 

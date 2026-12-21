@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatLaunchSettleRefusal } from '../../../shared/launchSettle'
+import type { MainLaunchState } from '../../../shared/launchState'
 
 /**
  * Where the launch lock stands. It is global rather than per game, because main
@@ -7,9 +8,14 @@ import { formatLaunchSettleRefusal } from '../../../shared/launchSettle'
  * runs, so either one blocks every row.
  *
  * - `launching`: a launch-family IPC call (launch, relaunch missing, a switch
- *   that moves apps) is in flight.
+ *   that moves apps) is in flight, or main reports a launch sequence this list
+ *   did not start (#987).
  * - `settling`: it has returned and main's post-launch settle window is
  *   running, for as long as main said it would (#875).
+ *
+ * This list's own lock wins while it holds anything. Once it is idle, the lock
+ * is main's, read at mount and pushed on change (#987), so a list remounted
+ * mid-launch, or one that never ran the launch, still blocks its rows.
  */
 export type LaunchPhase = 'idle' | 'launching' | 'settling'
 
@@ -72,6 +78,16 @@ export interface LaunchLockHandle {
   read: () => LaunchLockSnapshot
 }
 
+/**
+ * Where main's launch state comes from (#987): the read at mount and the push.
+ * Passed in rather than imported, so the hook stays testable without the
+ * Electron bridge. Read once at mount; a new value later is not picked up.
+ */
+export interface MainLaunchStateSource {
+  get: () => Promise<MainLaunchState>
+  subscribe: (listener: (state: MainLaunchState) => void) => () => void
+}
+
 export interface UseLaunchBlockOptions {
   /**
    * Called once the settle window of a PRIMARY launch lapses, i.e. a fresh game
@@ -85,6 +101,12 @@ export interface UseLaunchBlockOptions {
    * window, for every kind of launch.
    */
   onLaunchEnd?: (gameKey: string) => void
+  /**
+   * Main's launch state (#987). While this list's own lock is idle, the lock
+   * is main's: a launch this list did not start, or started before it was
+   * mounted, still blocks the rows. Without it the lock is local only.
+   */
+  mainLaunchState?: MainLaunchStateSource
 }
 
 export interface UseLaunchBlockResult {
@@ -101,6 +123,31 @@ export function toRowLaunchState(lock: LaunchLockSnapshot, gameKey: string): Row
     isOwnGame: lock.phase !== 'idle' && lock.gameKey === gameKey,
     settleUntil: lock.settleUntil
   }
+}
+
+/**
+ * Main's launch state read as a lock (#987). `runId` 0: no `run` of this list
+ * holds it, so a continuation comparing its own run id never mistakes it for
+ * its own. Settling only until main's deadline, which main keeps after it
+ * lapses rather than pushing an expiry.
+ */
+export function lockFromMainState(
+  state: MainLaunchState | null,
+  now = Date.now()
+): LaunchLockSnapshot {
+  if (!state) return IDLE_LOCK
+  if (state.launchingGameKey !== null) {
+    return { phase: 'launching', gameKey: state.launchingGameKey, settleUntil: null, runId: 0 }
+  }
+  if (state.settleUntil !== null && state.settleUntil > now) {
+    return {
+      phase: 'settling',
+      gameKey: state.settleGameKey,
+      settleUntil: state.settleUntil,
+      runId: 0
+    }
+  }
+  return IDLE_LOCK
 }
 
 /**
@@ -163,6 +210,12 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
   // a list that is gone (CodeRabbit on #1125). A settings save can remount the
   // list mid-launch.
   const disposedRef = useRef(false)
+  // Main's newest state applied so far (#987), null until the first one
+  // arrives. `read` derives from it at call time; the rendered rows use
+  // `mainLock`, derived when a state arrives and again when its settle
+  // deadline passes, which main does not push.
+  const mainStateRef = useRef<MainLaunchState | null>(null)
+  const [mainLock, setMainLock] = useState<LaunchLockSnapshot>(IDLE_LOCK)
 
   // Read the latest callbacks from the timer and the finishing call without
   // re-creating the stable handle or baking a stale closure into either.
@@ -178,6 +231,40 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current)
       }
+    }
+  }, [])
+
+  useEffect(() => {
+    const source = callbacksRef.current.mainLaunchState
+    if (!source) return
+    let active = true
+    let lapseTimer: number | null = null
+    const derive = (): void => {
+      const derived = lockFromMainState(mainStateRef.current)
+      setMainLock(derived)
+      if (lapseTimer !== null) window.clearTimeout(lapseTimer)
+      lapseTimer =
+        derived.phase === 'settling' && derived.settleUntil !== null
+          ? window.setTimeout(derive, derived.settleUntil - Date.now())
+          : null
+    }
+    const apply = (next: MainLaunchState): void => {
+      // A reply to the read below can arrive after a push it predates. The
+      // revision is main's order of events; arrival order is not (#987).
+      if (!active || next.revision <= (mainStateRef.current?.revision ?? 0)) return
+      mainStateRef.current = next
+      derive()
+    }
+    // Subscribed first, so nothing main pushes while the read is in flight is
+    // missed; the revision check sorts out which of the two is newer.
+    const unsubscribe = source.subscribe(apply)
+    source.get().then(apply, () => {
+      // Nothing to fall back on: the lock stays local until main pushes.
+    })
+    return () => {
+      active = false
+      unsubscribe()
+      if (lapseTimer !== null) window.clearTimeout(lapseTimer)
     }
   }, [])
 
@@ -240,13 +327,17 @@ export function useLaunchBlock(options: UseLaunchBlockOptions = {}): UseLaunchBl
           callbacksRef.current.onLaunchEnd?.(gameKey)
         }
       },
-      read: () => lockRef.current
+      // The local lock wins while it holds anything: it is the click-time
+      // claim (#843 / #864), taken before main has heard of the launch.
+      read: () =>
+        lockRef.current.phase !== 'idle' ? lockRef.current : lockFromMainState(mainStateRef.current)
     }
   }, [])
 
+  const effectiveLock = lock.phase !== 'idle' ? lock : mainLock
   const getRowLaunchState = useCallback(
-    (gameKey: string): RowLaunchState => toRowLaunchState(lock, gameKey),
-    [lock]
+    (gameKey: string): RowLaunchState => toRowLaunchState(effectiveLock, gameKey),
+    [effectiveLock]
   )
 
   return { getRowLaunchState, launchLock }

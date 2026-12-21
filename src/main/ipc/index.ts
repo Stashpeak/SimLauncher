@@ -1,3 +1,4 @@
+import { initLaunchState } from '../processes'
 import { registerUpdaterHandlers } from '../updater'
 import { registerWindowHandlers, sendToRenderer } from '../window'
 import { registerConfigHandlers } from './config'
@@ -12,9 +13,9 @@ import { registerSystemHandlers } from './system'
  *
  * Ordering note: the individual register* calls are independent of each other
  * and may be reordered freely — none of them depend on another group being
- * registered first. The updater is passed `sendToRenderer` rather than
- * importing it directly so it stays decoupled from the window module at the
- * handler level.
+ * registered first. The updater and main's launch state are passed
+ * `sendToRenderer` rather than importing it directly so they stay decoupled
+ * from the window module at the handler level.
  */
 export function registerHandlers(): void {
   registerConfigHandlers()
@@ -24,4 +25,5 @@ export function registerHandlers(): void {
   registerWindowHandlers()
   registerSystemHandlers()
   registerUpdaterHandlers(sendToRenderer)
+  initLaunchState(sendToRenderer)
 }

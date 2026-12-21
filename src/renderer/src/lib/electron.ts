@@ -22,6 +22,8 @@ export const subscribeRunningApps = () => window.electronAPI.subscribeRunningApp
 export const unsubscribeRunningApps = () => window.electronAPI.unsubscribeRunningApps()
 export const onRunningAppsChanged = window.electronAPI.onRunningAppsChanged
 export const killLaunchedApps = window.electronAPI.killLaunchedApps
+export const getLaunchState = () => window.electronAPI.getLaunchState()
+export const onLaunchStateChanged = window.electronAPI.onLaunchStateChanged
 export const onUpdateAvailable = window.electronAPI.onUpdateAvailable
 export const onUpdateDownloaded = window.electronAPI.onUpdateDownloaded
 export const onUpdateReadyWhileDirty = window.electronAPI.onUpdateReadyWhileDirty

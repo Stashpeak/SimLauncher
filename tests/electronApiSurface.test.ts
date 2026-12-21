@@ -47,6 +47,8 @@ test('every invoked IPC channel has a main-process handler and no stale handler 
     []
   )
   assert.ok(invokedChannels.has('restart-app'))
+  // Main's launch state is read on mount (#987).
+  assert.ok(invokedChannels.has('get-launch-state'))
 })
 
 test('preload declarations stay aligned with exposed Electron APIs', () => {
@@ -66,6 +68,22 @@ test('preload declarations stay aligned with exposed Electron APIs', () => {
     []
   )
   assert.ok(exposedApiNames.has('restartApp'))
+  // Main's launch state: a read on mount and a push on change (#987).
+  assert.ok(exposedApiNames.has('getLaunchState'))
+  assert.ok(exposedApiNames.has('onLaunchStateChanged'))
+})
+
+// A push channel has no handler for the test above to pair it with, so a rename
+// on one side only would leave the renderer listening to nothing (#987).
+test('the launch state push channel is the one main sends on', () => {
+  const preload = read('src/preload/index.ts')
+  const mainSource = listFiles('src/main')
+    .filter((file) => file.endsWith('.ts'))
+    .map(read)
+    .join('\n')
+
+  assert.ok(/ipcRenderer\.on\(\s*'launch-state-changed'/.test(preload))
+  assert.ok(mainSource.includes("'launch-state-changed'"))
 })
 
 test('renderer wrapper exports are called outside their wrapper modules', () => {

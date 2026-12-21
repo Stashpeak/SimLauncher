@@ -2,6 +2,7 @@ import path from 'path'
 
 import { getExeName, normalizePathForComparison } from '../utils'
 
+import { setLaunchingGame } from './launchState'
 import type {
   KillProfileAppsOptions,
   ProcessNameMismatchWarningEntry,
@@ -74,6 +75,22 @@ export const suppressedProcessNameMismatchWarnings = new Set<string>()
 const activeLaunchControllers = new Map<string, AbortController>()
 
 /**
+ * Reports the registry's game to main's launch state (#987). Called after each
+ * of the registry's two writers, which are the narrowest points that see every
+ * launch start and end: the relaunch and switch handlers register here before
+ * their scans, and every sequence unregisters in a `finally`. An abort does not
+ * write the registry, so it is not a change; the aborted sequence's `finally`
+ * is.
+ *
+ * The first key is the whole answer because the registry never holds two:
+ * every registration is preceded, with no await between, by a refusal while
+ * any other controller is registered (#716).
+ */
+function syncLaunchingGame(): void {
+  setLaunchingGame(activeLaunchControllers.keys().next().value ?? null)
+}
+
+/**
  * Games seen running in a succeeded tasklist read, mapped to the monotonic
  * timestamp of the FIRST read in the current streak (#204), and the process
  * names this session has watched.
@@ -129,6 +146,7 @@ export function registerActiveLaunch(gameKey: string): AbortController {
   // A new launch supersedes the previous session, so its exit evidence must go
   // at the moment the launch is registered, not whenever a scan next lands.
   gamesSeenRunning.delete(gameKey)
+  syncLaunchingGame()
   return controller
 }
 
@@ -341,6 +359,7 @@ export function cancelPendingElevatedHandoffs(
 export function unregisterActiveLaunch(gameKey: string, controller: AbortController): void {
   if (activeLaunchControllers.get(gameKey) === controller) {
     activeLaunchControllers.delete(gameKey)
+    syncLaunchingGame()
   }
 }
 
