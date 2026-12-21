@@ -138,7 +138,8 @@ vi.mock('../../src/main/processes', async () => {
     // profileSwitchClaim.test.ts; these tests are about which entries move.
     claimProfileSwitch: () => 'switch-claim',
     armProfileSwitchBackstop: () => {},
-    releaseProfileSwitch: () => {}
+    releaseProfileSwitch: () => {},
+    getProfileSwitchLaunchRefusal: () => undefined
   }
 })
 

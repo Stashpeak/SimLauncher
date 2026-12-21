@@ -90,6 +90,7 @@ async function loadConfigModule(initial: StoredState) {
     // Real, so a test can hold a claim and see the commit free it (#987).
     commitProfileSwitch: switchClaim.commitProfileSwitch,
     getProfileSwitchCommitRefusal: switchClaim.getProfileSwitchCommitRefusal,
+    isProfileSwitchInFlight: switchClaim.isProfileSwitchInFlight,
     releaseProfileSwitch: switchClaim.releaseProfileSwitch
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
@@ -808,12 +809,11 @@ describe('set-active-profile ends the switch claim (#987)', () => {
 // below wrote a profile the game's current switch was not moving to, and the
 // write also cancelled the leaving profile's pending consent prompt (#782).
 //
-// A row that remounts mid-switch can start a second switch of the same game
-// once the first one's sequence ended without a settle window (a switch that
-// only closes apps), and the first one's commit still arrives afterwards
-// (CodeRabbit on #1176). A switch with nothing to move never claims, so its
-// commit carries no token. And a claim can end before its commit arrives: its
-// backstop, its window going away.
+// Main refuses a second switch of a game whose claim is held, but a claim can
+// end before its commit arrives (its backstop, its window going away), and a
+// newer switch may claim the game in between; the replaced claims below stand
+// in for that. A switch with nothing to move never claims, so its commit
+// carries no token.
 //
 // So a commit is checked before anything is written or cancelled: with a token,
 // it must be the game's current claim, moving to this profile; without one, no
@@ -963,6 +963,86 @@ describe('set-active-profile refuses a commit that is not the current switch (#8
 
     expect(reply).toMatchObject({ success: true })
     expect(storedActiveProfileId('ac')).toBe('loud')
+  })
+})
+
+// Astra on #1176, #1178. While a switch's claim holds the game, nothing else
+// changes its active profile: the switch's commit lands afterwards and wrote
+// its own profile over the choice. Reproduced in a row that remounted
+// mid-switch, for a profile created and made active and for a delete that puts
+// another in its place. An edit or a rename keeps the active id and goes
+// through. `save-profiles` keeps the stored id already (#1131), so it is not
+// asked.
+describe('save-profile while a switch holds the game (#840)', () => {
+  const owner = { id: 1, once: vi.fn() } as unknown as WebContents
+  const held: [gameKey: string, token: string][] = []
+
+  function holdClaim(gameKey: string, incomingProfileId: string): void {
+    held.push([gameKey, switchClaim.claimProfileSwitch(gameKey, owner, incomingProfileId)])
+  }
+
+  afterEach(() => {
+    held.splice(0).forEach(([gameKey, token]) => switchClaim.releaseProfileSwitch(gameKey, token))
+  })
+
+  const withFresh = {
+    ...profileSet('fresh', { ...QUIET_TO_LOUD, fresh: ['customapp1'] })
+  }
+
+  test.each([
+    ['a profile created and made active', withFresh],
+    ['a delete that puts another profile in place', profileSet('loud', { loud: ['simhub'] })]
+  ])('is refused, and writes nothing, for %s', async (_label, next) => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    pendingHandoff('admin', { gameKey: 'ac', appKey: 'customapp1', appPath: APP_PATHS.customapp1 })
+    holdClaim('ac', 'loud')
+    const storedBefore = structuredClone(storedState.profiles)
+
+    const reply = await saveProfile('ac', next)
+
+    expect(reply).toEqual({
+      success: false,
+      reason: 'switch-active',
+      error: expect.stringMatching(/profile switch is still finishing/)
+    })
+    expect(storedState.profiles).toEqual(storedBefore)
+    expect(killedHosts).toEqual([])
+    expect(storeChangeNotices()).toEqual([])
+    expect(switchClaim.getProfileSwitchTargets().get('ac')).toBe('loud')
+  })
+
+  test('goes through for an edit or rename that keeps the active profile', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    holdClaim('ac', 'loud')
+    const renamed = profileSet('quiet', { ...QUIET_TO_LOUD, extra: [] })
+    renamed.profiles[0].name = 'Quiet, renamed'
+
+    const reply = await saveProfile('ac', renamed)
+
+    expect(reply).toMatchObject({ success: true })
+    expect(storedState.profiles?.ac).toMatchObject({
+      activeProfileId: 'quiet',
+      profiles: expect.arrayContaining([expect.objectContaining({ name: 'Quiet, renamed' })])
+    })
+  })
+
+  test("goes through while only another game's switch is held", async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    holdClaim('acc', 'other')
+
+    const reply = await saveProfile('ac', withFresh)
+
+    expect(reply).toMatchObject({ success: true })
+    expect(storedActiveProfileId('ac')).toBe('fresh')
   })
 })
 

@@ -1831,6 +1831,57 @@ describe('while a switch holds its claim on the game (#840)', () => {
     }
   )
 
+  // Astra on #1176: A to B still unfinished when A to C starts. The second
+  // plan diffed against the stored A, so B's Util2 kept running beside C's
+  // Util3. Refused at the entry, before anything is read, closed or started.
+  test('a second switch of the game is refused before anything is closed', async () => {
+    const handlers = await loadLaunchHandlers()
+    const claim = await claimModule()
+    switchBetween([util(1)], [util(3)])
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(['iracingui.exe', 'util1.exe', 'util2.exe']),
+      succeeded: true
+    })
+    const ids = await confirmedIds(handlers)
+    claim.claimProfileSwitch('iracing', sender as unknown as WebContents, 'p-b')
+    readRunningProcessNames.mockClear()
+
+    const reply = await handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+
+    expect(reply).toEqual({
+      success: false,
+      error: expect.stringMatching(/profile switch is still finishing/)
+    })
+    expect(readRunningProcessNames).not.toHaveBeenCalled()
+    expect(registerActiveLaunch).not.toHaveBeenCalled()
+    expect(killProfileApps).not.toHaveBeenCalled()
+    expect(launchProfileApps).not.toHaveBeenCalled()
+    expect(claim.getProfileSwitchTargets().get('iracing')).toBe('p-b')
+  })
+
+  test("another game's switch goes ahead", async () => {
+    const handlers = await loadLaunchHandlers()
+    const claim = await claimModule()
+    switchBetween([util(1)], [util(2)])
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(['iracingui.exe', 'util1.exe']),
+      succeeded: true
+    })
+    claim.claimProfileSwitch('ac', sender as unknown as WebContents, 'p-b')
+
+    const reply = await handlers['switch-profile-apps'](
+      event,
+      'iracing',
+      'p-from',
+      'p-to',
+      await confirmedIds(handlers)
+    )
+
+    expect(reply).toMatchObject({ success: true })
+    expect(killProfileApps).toHaveBeenCalled()
+    expect(launchProfileApps).toHaveBeenCalled()
+  })
+
   // Close Apps is how the user stops a switch, so it is never refused.
   test('Close Apps still closes the game', async () => {
     const handlers = await loadLaunchHandlers()

@@ -76,7 +76,9 @@ async function loadConfigModule() {
     abortActiveLaunches: vi.fn(),
     cancelDepartingHandoffs: vi.fn(() => 0),
     cancelPendingElevatedHandoffs: vi.fn(() => 0),
-    isLaunchActiveForGame: vi.fn(() => false)
+    isLaunchActiveForGame: vi.fn(() => false),
+    // No switch holds a game here; configProfileSwitchHandoff.test.ts covers it.
+    isProfileSwitchInFlight: vi.fn(() => false)
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({

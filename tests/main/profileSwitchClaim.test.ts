@@ -106,11 +106,11 @@ test('a release with another token leaves the claim alone', () => {
   expect(claim.isProfileSwitchInFlight('ac')).toBe(false)
 })
 
-// The commit names its claim too (CodeRabbit on #1176). A row that remounted
-// mid-switch can start a second switch of the same game; the first switch's
-// commit then arrives with the token it was given, and must leave the second
-// claim held, or the second switch's apps run with the scan reading a store
-// that is about to change (#840).
+// The commit names its claim too (CodeRabbit on #1176). A commit can arrive
+// after its own claim ended and a newer switch claimed the game (main refuses
+// a second switch only while the first claim is held); it must leave the newer
+// claim held, or that switch's apps run with the scan reading a store that is
+// about to change (#840). The second claim here stands in for that newer one.
 test("an older switch's commit leaves the newer claim of the same game held", () => {
   const { claim, claimFor, abandoned } = loaded
   const owner = createOwner(1)

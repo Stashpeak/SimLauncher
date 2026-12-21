@@ -11015,6 +11015,34 @@ test('a commit to a profile with tracking off forgets the records once its claim
   await published
 })
 
+// Astra on #1176. The claim changes how the scan VIEWS a game, never what it
+// records. The #978 pass rewrites the stub's handoff, so it reads the stored
+// profile: judged by an incoming profile that only lists Bootstrap.exe, the
+// handoff moving on to RealGame.exe looked like the game closing, the record
+// was deleted, and abandoning the switch could not bring it back.
+test("a held switch does not rewrite a stub's handoff by the incoming profile (#840)", async () => {
+  const { getRunningApps, processNameMismatchWarnings } = await launchStubGameThatExits([
+    'Bootstrap.exe',
+    'RealGame.exe'
+  ])
+  const acSet = (storeData.profiles as Record<string, { profiles: unknown[] }>).ac
+  acSet.profiles.push({ id: 'lean', name: 'Lean', trackedProcessPaths: ['Bootstrap.exe'] })
+  const claim = await import('../../src/main/processes/switchClaim')
+  processNames.add('bootstrap.exe')
+  await getRunningApps()
+
+  const token = claim.claimProfileSwitch('ac', switchOwner, 'lean')
+  processNames.add('realgame.exe')
+  processNames.delete('bootstrap.exe')
+  await getRunningApps()
+  claim.releaseProfileSwitch('ac', token)
+
+  expect(processNameMismatchWarnings.size).toBe(1)
+  await expect(getRunningApps()).resolves.toEqual([
+    expect.objectContaining({ path: 'RealGame.exe', gameKey: 'ac', tracked: true })
+  ])
+})
+
 // A switch that never commits (refused, cancelled, failed, or timed out) ends
 // its claim and the scan goes back to the stored profile. Nothing would tell
 // the renderer: the row's own refresh drew the incoming profile, and the next
