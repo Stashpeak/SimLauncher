@@ -21,6 +21,7 @@ import {
   cancelDepartingHandoffs,
   getLaunchSettleRefusal,
   getLaunchSettleRemainingMs,
+  getMainLaunchState,
   getRunningApps,
   hasOtherActiveLaunchControllers,
   isAnyLaunchActive,
@@ -461,6 +462,10 @@ export function registerLaunchHandlers(): void {
       }
     }
   )
+
+  // Read once by the renderer at mount, after it subscribed to the push
+  // (#987). A list remounted mid-launch starts from this, not from idle.
+  ipcMain.handle('get-launch-state', () => getMainLaunchState())
 
   ipcMain.handle('get-running-apps', async () => {
     return getRunningApps()
