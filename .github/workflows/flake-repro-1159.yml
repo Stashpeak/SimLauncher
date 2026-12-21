@@ -21,10 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: target-repeat, shard: 1, iterations: 10 }
-          - { mode: target-repeat, shard: 2, iterations: 10 }
-          - { mode: target-repeat, shard: 3, iterations: 10 }
-          - { mode: target-repeat-control, shard: 1, iterations: 10 }
+          - { mode: file-order-repeat, shard: 1, iterations: 6 }
+          - { mode: file-order-repeat, shard: 2, iterations: 6 }
+          - { mode: file-order-repeat, shard: 3, iterations: 6 }
+          - { mode: file-order-repeat, shard: 4, iterations: 6 }
     env:
       SIMLAUNCHER_DIAG_1159: '1'
       # Only read by the target-repeat modes: repeats the asserting test so a
@@ -70,6 +70,7 @@ jobs:
               file-shuffle) cmd=(npx vitest run --project main tests/main/processes.test.ts --sequence.shuffle "--sequence.seed=$seed") ;;
               suite) cmd=(npx vitest run) ;;
               enum-win|enum-win-churn) cmd=(npx vitest run --project main tests/main/processEnumeration.win.test.ts) ;;
+              file-order-repeat) cmd=(npx vitest run --project main tests/main/processes.test.ts) ;;
               target-repeat) cmd=(npx vitest run --project main tests/main/processes.test.ts -t "$leaker|$target") ;;
               target-repeat-control) cmd=(npx vitest run --project main tests/main/processes.test.ts -t "$target") ;;
             esac
