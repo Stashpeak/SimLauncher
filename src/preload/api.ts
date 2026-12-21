@@ -267,9 +267,9 @@ export interface ProfileSwitchResult extends LaunchResult {
   failedToStart?: { name: string; error?: string }[]
   /**
    * Main holds the switch from its close phase until the commit (#987). Present
-   * on every reply from that point on. `setActiveProfile` releases it in main;
-   * any exit that does not reach the commit gives it back through
-   * `releaseProfileSwitch`.
+   * on every reply from that point on. The commit hands it back through
+   * `setActiveProfile`; any exit that does not reach the commit gives it back
+   * through `releaseProfileSwitch`.
    */
   switchClaim?: string
 }
@@ -426,9 +426,14 @@ export interface ElectronAPI {
   saveProfile: (gameKey: string, profileSet: unknown) => Promise<SaveProfileResult>
   /**
    * Make `profileId` the game's active profile, changing nothing else in the
-   * stored set (#843). The row's profile switch commits through this.
+   * stored set (#843). The row's profile switch commits through this, with the
+   * claim its `switchProfileApps` reply carried, which main then ends (#987).
    */
-  setActiveProfile: (gameKey: string, profileId: string) => Promise<SetActiveProfileResult>
+  setActiveProfile: (
+    gameKey: string,
+    profileId: string,
+    switchClaim?: string
+  ) => Promise<SetActiveProfileResult>
   saveProfiles: (profiles: unknown) => Promise<void>
   getMigrationFlags: () => Promise<MigrationFlags>
   setMigrationFlags: (patch: Partial<MigrationFlags>) => Promise<void>

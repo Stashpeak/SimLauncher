@@ -475,8 +475,11 @@ export function GameRow({
       // Only the id is sent, never the set read above (#1130). That copy is
       // from before `switchProfileApps`, which can run for seconds, and saving
       // it undid any rename, delete or slot shift saved in the meantime.
-      // Main releases the switch's claim when it answers, either way (#987).
-      const committed = switchClaim.committed(await setActiveProfile(nextProfile.id))
+      // With the switch's claim, which main ends when it answers, either way
+      // (#987). Only that claim: see `createSwitchClaimHolder`.
+      const committed = await switchClaim.commit((...claim) =>
+        setActiveProfile(nextProfile.id, ...claim)
+      )
       // Refused: this game is launching after all (main's check, which a reset
       // renderer lock cannot get past), or the profile was deleted meanwhile.
       // Nothing was written, so no "Switched to", and a pending "+" profile is

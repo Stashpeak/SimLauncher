@@ -5,8 +5,10 @@ import { releaseProfileSwitch } from './electron'
  *
  * Main holds a switch from its close phase until the commit, so nothing reads
  * the profile being left as the active one meanwhile (#840), and the claim's
- * token rides on `switch-profile-apps`' reply. `set-active-profile` releases it
- * in main whatever it answers. Every other way out of the switch has to give it
+ * token rides on `switch-profile-apps`' reply. The commit sends it with
+ * `set-active-profile`, and main ends that claim whatever it answers: only that
+ * one, so the commit of a switch whose row remounted cannot end a newer switch
+ * of the same game (#840). Every other way out of the switch has to give it
  * back, or main holds the game until its 60 s backstop: a late refusal, a
  * cancel, a refusal before the close phase, a thrown error, and a commit that
  * failed in transit, which may never have reached main.
@@ -19,8 +21,11 @@ import { releaseProfileSwitch } from './electron'
 export interface SwitchClaimHolder {
   /** Keeps the claim a switch reply carries, and hands the reply back. */
   keep: <Reply extends { switchClaim?: string }>(reply: Reply) => Reply
-  /** Main answered the commit and released the claim itself. Hands the answer back. */
-  committed: <Answer>(answer: Answer) => Answer
+  /**
+   * Sends the commit with the claim held, if any. Once main answered, it has
+   * ended the claim itself. Hands the answer back.
+   */
+  commit: <Answer>(send: (...switchClaim: [] | [string]) => Promise<Answer>) => Promise<Answer>
   /** Gives back a claim still held. Called on every exit; a no-op after a commit. */
   release: () => void
 }
@@ -32,7 +37,12 @@ export function createSwitchClaimHolder(gameKey: string): SwitchClaimHolder {
       token = reply.switchClaim
       return reply
     },
-    committed: (answer) => {
+    commit: async (send) => {
+      // A switch that never claimed (nothing to move) commits with no claim
+      // argument at all, as it always did. Cleared only once answered: a commit
+      // that fails in transit may never have reached main, and the `finally`
+      // still gives the claim back.
+      const answer = await send(...(token === undefined ? ([] as const) : ([token] as const)))
       token = undefined
       return answer
     },

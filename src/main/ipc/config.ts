@@ -640,21 +640,31 @@ export function registerConfigHandlers(): void {
   //
   // Every reply carries the set as stored, so the row redraws from what is on
   // disk without a second read that could race another write.
-  ipcMain.handle('set-active-profile', (_event, gameKey: unknown, profileId: unknown) => {
-    if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
-      return { success: false, reason: 'profile-missing' }
+  ipcMain.handle(
+    'set-active-profile',
+    (_event, gameKey: unknown, profileId: unknown, switchClaim: unknown) => {
+      if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
+        return { success: false, reason: 'profile-missing' }
+      }
+      const reply = setActiveProfile(gameKey, profileId)
+      // The switch's claim ends here whatever the answer (#987 criterion 3,
+      // #840): after this handler the store is the truth for the game, written
+      // or not, and a refusal that kept the claim would hold the game while the
+      // row has already given up. A refusal also republishes, since the scan
+      // drew the incoming profile and the store kept the old one. Synchronous
+      // with the write, so nothing in main sees the claim and the store disagree.
+      //
+      // Only the claim this commit's switch took, named by its token. A row
+      // that remounted mid-switch can start a second switch of the same game,
+      // and the first one's commit must not end that one's claim. A commit
+      // with no token (a switch with nothing to move never claims) ends none.
+      if (typeof switchClaim === 'string') {
+        if (reply.success) commitProfileSwitch(gameKey, switchClaim)
+        else releaseProfileSwitch(gameKey, switchClaim)
+      }
+      return reply
     }
-    const reply = setActiveProfile(gameKey, profileId)
-    // The switch's claim ends here whatever the answer (#987 criterion 3,
-    // #840): after this handler the store is the truth for the game, written
-    // or not, and a refusal that kept the claim would hold the game while the
-    // row has already given up. A refusal also republishes, since the scan
-    // drew the incoming profile and the store kept the old one. Synchronous
-    // with the write, so nothing in main sees the claim and the store disagree.
-    if (reply.success) commitProfileSwitch(gameKey)
-    else releaseProfileSwitch(gameKey)
-    return reply
-  })
+  )
 
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {
     const sanitizedProfiles = getSanitizedProfileRecord(profiles)

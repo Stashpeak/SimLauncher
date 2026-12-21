@@ -20,7 +20,8 @@ import { setSwitchingGames } from './launchState'
  * controller is still registered, so the two overlap and no gap opens when the
  * sequence ends. Its token rides on every reply from there on. The row gives it
  * back on any exit that does not reach the commit (`release-profile-switch`),
- * and `set-active-profile` ends it in main whatever it answers.
+ * and `set-active-profile` ends it in main whatever it answers. Both name the
+ * claim by its token, so neither can end a newer switch of the same game.
  *
  * A claim that ends WITHOUT a commit calls the abandoned handler, which the
  * running-apps module sets to a forced publish. The scan goes back to the
@@ -147,18 +148,26 @@ export function armProfileSwitchBackstop(gameKey: string, token: string): void {
 }
 
 /**
- * End `gameKey`'s claim WITHOUT a commit, and tell the abandoned handler. With
- * a token, only the claim that token names: a late release from an older
- * switch must not free the one that replaced it. Without one, any claim for
- * the game: that is a refused commit, after which the store is the truth for
- * the game whoever claimed it.
+ * End the claim `token` names, if it is still `gameKey`'s. Only that one, on
+ * every path: a commit or a release from an older switch of the same game,
+ * whose row remounted while it ran, must not free the newer switch that
+ * replaced it, or the newer switch's apps would run while nothing tells the
+ * scan the store is about to change (#840).
  */
-export function releaseProfileSwitch(gameKey: string, token?: string): void {
+function endClaim(gameKey: string, token: string): boolean {
   const claim = claims.get(gameKey)
-  if (!claim || (token !== undefined && claim.token !== token)) return
+  if (!claim || claim.token !== token) return false
   dropClaim(gameKey, claim)
   syncSwitchingGames()
-  onAbandoned?.()
+  return true
+}
+
+/**
+ * End `gameKey`'s claim WITHOUT a commit, and tell the abandoned handler: the
+ * row's release, a refused commit, or the backstop.
+ */
+export function releaseProfileSwitch(gameKey: string, token: string): void {
+  if (endClaim(gameKey, token)) onAbandoned?.()
 }
 
 /**
@@ -166,11 +175,8 @@ export function releaseProfileSwitch(gameKey: string, token?: string): void {
  * publishes the running apps itself, with the store already naming the
  * profile the claim did.
  */
-export function commitProfileSwitch(gameKey: string): void {
-  const claim = claims.get(gameKey)
-  if (!claim) return
-  dropClaim(gameKey, claim)
-  syncSwitchingGames()
+export function commitProfileSwitch(gameKey: string, token: string): void {
+  endClaim(gameKey, token)
 }
 
 /**
