@@ -25,6 +25,7 @@ const isAnyLaunchActive = vi.fn(() => false)
 // Models spawn.ts's post-launch settle window. Default: no window running.
 const getLaunchSettleRefusal = vi.fn((): string | undefined => undefined)
 const getLaunchSettleRemainingMs = vi.fn(() => 0)
+const getMainLaunchState = vi.fn()
 
 const GAME_ENTRY = { key: 'iracing', path: 'C:/Games/iRacingUI.exe' }
 const SIMHUB_ENTRY = { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
@@ -100,6 +101,7 @@ async function loadLaunchHandlers() {
     isAnyLaunchActive,
     getLaunchSettleRefusal,
     getLaunchSettleRemainingMs,
+    getMainLaunchState,
     // Real implementation, resolved lazily so the handlers' second gate half
     // reads the same registry the tests pre-register controllers into (#716
     // inverse window).
@@ -1496,4 +1498,21 @@ test('the plan marks an app SimLauncher started with administrator permission (#
   )) as SwitchPreview
 
   expect(plan.close).toEqual([{ id: idOf(util(1)), name: 'Util1', elevated: true }])
+})
+
+// #987 criterion 4: the renderer reads main's launch state on mount, so a list
+// remounted mid-launch starts from main's answer rather than from idle.
+test("get-launch-state answers with main's launch state", async () => {
+  const state = {
+    revision: 7,
+    launchingGameKey: 'iracing',
+    launchingOrigin: 'user',
+    settleUntil: null,
+    settleGameKey: null,
+    watchers: {}
+  }
+  getMainLaunchState.mockReturnValue(state)
+  const handlers = await loadLaunchHandlers()
+
+  expect(await handlers['get-launch-state'](event)).toEqual(state)
 })
