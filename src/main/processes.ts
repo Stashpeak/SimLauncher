@@ -1,5 +1,6 @@
 export { AUTO_CLOSE_GRACE_MS, initAutoClose } from './processes/autoClose'
 export { killLaunchedApps, killProfileApps } from './processes/kill'
+export { getMainLaunchState, initLaunchState } from './processes/launchState'
 export {
   getRunningApps,
   publishRunningApps,

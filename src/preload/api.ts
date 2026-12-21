@@ -1,5 +1,9 @@
 import type { ProgressInfo, UpdateInfo } from 'electron-updater'
 
+import type { MainLaunchState } from '../shared/launchState'
+
+export type { MainLaunchState } from '../shared/launchState'
+
 export interface Settings {
   appPaths: Record<string, string>
   gamePaths: Record<string, string>
@@ -385,6 +389,14 @@ export interface ElectronAPI {
   unsubscribeRunningApps: () => Promise<void>
   onRunningAppsChanged: (cb: (payload: RunningAppsChangedPayload) => void) => Unsubscribe
   killLaunchedApps: (gameKey?: string) => Promise<KillResult>
+  /**
+   * Main's launch state as it stands now (#987). Read once at mount, after
+   * subscribing with `onLaunchStateChanged`; a reply whose `revision` is not
+   * newer than a push already applied is stale and must be dropped.
+   */
+  getLaunchState: () => Promise<MainLaunchState>
+  /** Every change to main's launch state, each with a newer `revision` (#987). */
+  onLaunchStateChanged: (cb: (state: MainLaunchState) => void) => Unsubscribe
   onUpdateAvailable: (cb: (info: UpdateInfo) => void) => Unsubscribe
   onUpdateDownloaded: (cb: (info: UpdateInfo) => void) => Unsubscribe
   onUpdateReadyWhileDirty: (cb: (info: UpdateInfo) => void) => Unsubscribe

@@ -28,6 +28,7 @@ import {
   getGameDisplayName
 } from './launchSummary'
 import { buildLaunchFailureSentence, classifyLaunchFailure } from './launchFailures'
+import { armLaunchSettle, getLaunchSettleUntil } from './launchState'
 import { describeLaunchOutcomes } from './launchOutcomes'
 import {
   adoptedCompanionOwners,
@@ -62,14 +63,13 @@ import { publishRunningApps } from './running'
 
 const activeLaunches = new Set<string>()
 // After a launch completes, block further launches process-wide (across all
-// windows — launchBlockedUntil is a single module-level scalar, not per-window)
-// for this duration. Apps that self-relaunch under a different process name (the
-// mismatch-warning scenario) can trigger a second fast-exit within a few seconds;
-// the block prevents a race where the user clicks Launch again before the UI
-// reflects the real state.
+// windows: the deadline is a single module-level value in launchState.ts, not
+// per-window) for this duration. Apps that self-relaunch under a different
+// process name (the mismatch-warning scenario) can trigger a second fast-exit
+// within a few seconds; the block prevents a race where the user clicks Launch
+// again before the UI reflects the real state.
 const POST_LAUNCH_BLOCK_MS = 10000
 const PROCESS_NAME_MISMATCH_WARNING_CHANNEL = 'process-name-mismatch-warning'
-let launchBlockedUntil = 0
 
 // How long the ordered launch loop will wait on a single elevated (UAC) handoff
 // before continuing without it. The elevated fallback is awaited inside the
@@ -198,7 +198,7 @@ export function isAnyLaunchActive(): boolean {
  * launch lock mirrors this window instead of keeping a copy of its own (#875).
  */
 export function getLaunchSettleRemainingMs(now = Date.now()): number {
-  return Math.max(0, launchBlockedUntil - now)
+  return Math.max(0, getLaunchSettleUntil() - now)
 }
 
 /**
@@ -728,8 +728,10 @@ export async function launchProfileApps(
       outcomes
     }
   } finally {
+    // Armed before the unregister below, so the push that ends the launch
+    // already carries the window and no renderer sees idle in between (#987).
     if (launchedAny) {
-      launchBlockedUntil = Date.now() + POST_LAUNCH_BLOCK_MS
+      armLaunchSettle(gameKey, Date.now() + POST_LAUNCH_BLOCK_MS)
     }
     activeLaunches.delete(gameKey)
     unregisterActiveLaunch(gameKey, launchController)

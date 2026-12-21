@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BUILT_IN_UTILITIES, GAMES, type Game } from '../lib/config'
 import { getSettings, onStoreConfigChanged } from '../lib/store'
-import { getFileIcon } from '../lib/electron'
-import { useLaunchBlock } from '../hooks/useLaunchBlock'
+import { getFileIcon, getLaunchState, onLaunchStateChanged } from '../lib/electron'
+import { useLaunchBlock, type MainLaunchStateSource } from '../hooks/useLaunchBlock'
 import { useRunningApps } from '../hooks/useRunningApps'
 import { useMissingGamePaths } from '../hooks/useMissingGamePaths'
 import { findGameExeRunningApp, isGameExeRunning } from '../lib/runningGame'
@@ -38,6 +38,14 @@ const normalizePath = (path: string) => path.toLowerCase()
 const BUNDLED_ICON_UTILITY_KEYS = BUILT_IN_UTILITIES.filter((utility) => utility.icon).map(
   (utility) => utility.key
 )
+
+// Main's launch state for the lock (#987). The list remounts on a settings
+// save, so a launch in flight at that moment is known only to main. The bridge
+// is looked up when the list mounts, not when this module loads.
+const MAIN_LAUNCH_STATE: MainLaunchStateSource = {
+  get: () => getLaunchState(),
+  subscribe: (listener) => onLaunchStateChanged(listener)
+}
 
 export function GameList({
   onNavigate
@@ -79,7 +87,8 @@ export function GameList({
     // that toast right then rather than at the next window focus. It also
     // catches the repair: a launch that finally works clears a badge left from
     // before (#794).
-    onLaunchEnd: () => void refreshMissingGamePaths()
+    onLaunchEnd: () => void refreshMissingGamePaths(),
+    mainLaunchState: MAIN_LAUNCH_STATE
   })
   const { gameIcons } = useGamesSettings()
   const { appPaths: utilityAppPaths, utilityIcons } = useAppsSettings()
