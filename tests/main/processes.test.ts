@@ -298,31 +298,8 @@ function killEntries(...appPaths: string[]): { key: string; path: string }[] {
   })
 }
 
-// #1159 DIAGNOSTIC, temporary: reports any child_process call made by a module
-// instance that an EARLIER test loaded. Off unless the env var is set.
-const DIAG_1159 = process.env.SIMLAUNCHER_DIAG_1159 === '1'
-function reportCrossTestCall(owner: string | undefined, kind: string, detail: unknown) {
-  if (!DIAG_1159) return
-  const now = expect.getState().currentTestName
-  if (now === owner) return
-  console.log(
-    '[1159-LEAK] ' +
-      JSON.stringify({
-        owner,
-        now,
-        kind,
-        detail,
-        stack: new Error().stack
-          ?.split('\n')
-          .slice(2, 16)
-          .map((line) => line.trim())
-      })
-  )
-}
-
 async function loadProcessModules() {
   vi.resetModules()
-  const owner1159 = expect.getState().currentTestName
 
   vi.doMock('electron-store', () => ({
     default: class MockStore {
@@ -360,13 +337,6 @@ async function loadProcessModules() {
 
   vi.doMock('child_process', () => ({
     execFile: vi.fn((command, args, options, callback) => {
-      reportCrossTestCall(owner1159, 'execFile', {
-        command,
-        enumeration: typeof options?.env?.SIMLAUNCHER_TARGET_PROCESS_NAMES === 'string',
-        names: options?.env?.SIMLAUNCHER_TARGET_PROCESS_NAMES,
-        path: options?.env?.SIMLAUNCHER_TARGET_PROCESS_PATH,
-        args: command === 'powershell.exe' ? args.filter((a: string) => a.startsWith('-')) : args
-      })
       execFileCalls.push({ command, args, options })
       if (command === 'tasklist') {
         // Five real columns, because the poll now reads PID and Session# from
@@ -648,7 +618,6 @@ async function loadProcessModules() {
       callback(null, '', '')
     }),
     spawn: vi.fn((appPath: string, args: string[] = [], options: Record<string, unknown> = {}) => {
-      reportCrossTestCall(owner1159, 'spawn', { appPath })
       spawnCalls.push({ appPath, args, options })
       spawnHooks.get(appPath)?.()
       if (spawnThrows.has(appPath)) {
@@ -705,7 +674,6 @@ async function loadProcessModules() {
   const tasklistMock = {
     invalidateProcessNameCache: invalidateProcessNameCacheMock,
     readRunningProcessNames: vi.fn(() => {
-      reportCrossTestCall(owner1159, 'tasklist', null)
       // Sticky once armed (see the declaration): not consumed here, so a stray
       // read cannot steal the failure from the verification read.
       const shouldFailNow = tasklistReadShouldFail || tasklistReadFailArmed
