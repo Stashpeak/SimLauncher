@@ -673,7 +673,12 @@ export function GameRow({
   }
 
   const handleRelaunchMissing = async () => {
-    if (isLaunchBlocked) {
+    // During this row's own switch too: Relaunch starts the STORED profile's
+    // missing apps, and until the commit the store names the profile being
+    // left. A switch that only closed apps frees the lock at its reply, so
+    // the lock alone would let it restart what the switch just closed, and
+    // make the commit refuse with `launch-active` (#840, #987).
+    if (isLaunchBlocked || switchInFlightRef.current) {
       return
     }
 
