@@ -2012,6 +2012,29 @@ test('summary: a slot still waiting on an earlier prompt joins the waiting claus
   expect(buildNothingToLaunchMessage(2, 0)).toBe('All profile applications are already running.')
 })
 
+// #1168: a stopped launch words each fate on its own terms, in both numbers.
+// Nothing that started nothing is mentioned at all (Codex P2 on #779).
+test('summary: a stopped launch says waiting, started and may-have-started apart (#1168)', async () => {
+  const { buildStoppedLaunchMessage: build } =
+    await import('../../src/main/processes/launchSummary')
+  expect(build([])).toBe('Launch cancelled: closed apps instead.')
+  expect(build(['cancelled', 'failed'])).toBe('Launch cancelled: closed apps instead.')
+  expect(build(['waiting', 'waiting'])).toBe(
+    'Launch cancelled: closed apps instead. 2 apps are still waiting for administrator permission and will start if you answer Yes to the Windows prompts.'
+  )
+  expect(build(['unknown', 'waiting', 'survived'])).toBe(
+    'Launch cancelled: closed apps instead.' +
+      ' One app started with administrator permission and cannot be closed from here.' +
+      ' One app is still waiting for administrator permission and will start if you answer Yes to the Windows prompt.' +
+      ' One app may have started with administrator permission and could not be closed from here.'
+  )
+  expect(build(['survived', 'survived', 'unknown', 'unknown'])).toBe(
+    'Launch cancelled: closed apps instead.' +
+      ' 2 apps started with administrator permission and cannot be closed from here.' +
+      ' 2 apps may have started with administrator permission and could not be closed from here.'
+  )
+})
+
 // #952, the branch #897 left alone: a launch that STARTS the game counted it as
 // one of the apps. The 1.2.1 smoke run read "Started 3 apps; 1 is waiting for
 // administrator permission" for a game and two companions. The game is named as
@@ -5086,6 +5109,129 @@ test('killLaunchedApps keeps elevated access-denied app unclosed when path reche
       })
     ])
   )
+})
+
+// #1168: the 1.3.1 smoke saw one companion called "osk.exe" by Close Apps and
+// "test osk" by the profile switch. A kill failure is named the way the switch
+// names the same slot, from the row and from the tray alike.
+test('Close Apps names a slot companion it could not close by its slot name (#1168)', async () => {
+  const { killLaunchedApps, runningProcesses } = await loadProcessModules()
+  const { getSwitchEntryName } = await import('../../src/main/profileSwitchPlan')
+
+  storeData.profiles = {
+    ac: {
+      activeProfileId: 'default',
+      profiles: [
+        { id: 'default', name: 'Default', utilities: [{ id: 'customapp2', enabled: true }] }
+      ]
+    }
+  }
+  // Two slots on one exe (#357), each with its own name. The one this game's
+  // profile enables is the one the user meant.
+  storeData.appPaths = {
+    customapp1: 'C:/Windows/System32/osk.exe',
+    customapp2: 'C:/Windows/System32/osk.exe'
+  }
+  storeData.appNames = { customapp1: 'other osk', customapp2: 'test osk' }
+  markExistingPath('C:/Windows/System32/osk.exe')
+  processNames.add('osk.exe')
+  accessDeniedPids.add('1234')
+  inaccessibleExecutablePathProcesses.add('osk.exe')
+  const trackOsk = () =>
+    runningProcesses.set('c:\\windows\\system32\\osk.exe', {
+      process: { pid: 1234 } as never,
+      path: 'C:/Windows/System32/osk.exe',
+      name: 'osk.exe',
+      gameKey: 'ac',
+      isGame: false
+    })
+
+  trackOsk()
+  const rowResult = await killLaunchedApps('ac')
+  trackOsk()
+  const trayResult = await killLaunchedApps()
+
+  const switchName = getSwitchEntryName({ key: 'customapp2', path: 'C:/Windows/System32/osk.exe' })
+  expect(switchName).toBe('test osk')
+  expect(rowResult.failures.map((failure) => failure.appName)).toEqual([switchName])
+  expect(trayResult.failures.map((failure) => failure.appName)).toEqual([switchName])
+})
+
+// The other half of the rule: a process no slot points at keeps its exe name,
+// since there is no other name to give it.
+test('a kill failure for a process no slot points at keeps its exe name (#1168)', async () => {
+  const { finalizeKillAttempts } = await loadProcessModulesWithStore({
+    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+  })
+  markExistingPath('C:/Tools/SimHub.exe')
+  markExistingPath('C:/Apps/Elevated.exe')
+  processNames.add('simhub.exe')
+  processNames.add('elevated.exe')
+
+  const elevatedAttempt = (processName: string, appPath: string) => ({
+    processName,
+    appPath,
+    gameKey: 'ac',
+    success: true,
+    notFound: true,
+    accessDenied: false
+  })
+  const result = await finalizeKillAttempts(
+    [
+      elevatedAttempt('simhub.exe', 'C:/Tools/SimHub.exe'),
+      elevatedAttempt('elevated.exe', 'C:/Apps/Elevated.exe')
+    ],
+    'ac'
+  )
+
+  // A built-in slot without a custom name is called by its built-in name.
+  expect(result.failures.map((failure) => failure.appName)).toEqual(['SimHub', 'Elevated.exe'])
+})
+
+// When the game's profile cannot say which of two slots on one exe was meant
+// (neither is enabled there, or a tray close with no game), the first slot in
+// config order would be an arbitrary pick. A wrong custom name is worse than
+// the exe's own, so the exe name stays unless every candidate agrees (#1168).
+test('a kill failure keeps the exe name when slots sharing the exe disagree and none is enabled (#1168)', async () => {
+  const { finalizeKillAttempts } = await loadProcessModulesWithStore({
+    profiles: {
+      ac: {
+        activeProfileId: 'default',
+        profiles: [{ id: 'default', name: 'Default', utilities: [{ id: 'simhub', enabled: true }] }]
+      }
+    },
+    appPaths: {
+      customapp1: 'C:/Windows/System32/osk.exe',
+      customapp2: 'C:/Windows/System32/osk.exe',
+      customapp3: 'C:/Tools/Tool.exe',
+      customapp4: 'C:/Tools/Tool.exe'
+    },
+    appNames: { customapp1: 'other osk', customapp2: 'test osk' }
+  })
+  markExistingPath('C:/Windows/System32/osk.exe')
+  markExistingPath('C:/Tools/Tool.exe')
+  processNames.add('osk.exe')
+  processNames.add('tool.exe')
+
+  const elevatedAttempt = (processName: string, appPath: string, gameKey?: string) => ({
+    processName,
+    appPath,
+    gameKey,
+    success: true,
+    notFound: true,
+    accessDenied: false
+  })
+  const result = await finalizeKillAttempts(
+    [
+      elevatedAttempt('osk.exe', 'C:/Windows/System32/osk.exe', 'ac'),
+      elevatedAttempt('osk.exe', 'C:/Windows/System32/osk.exe'),
+      // Both unnamed, so both would be called "Tool": nothing to disagree on.
+      elevatedAttempt('tool.exe', 'C:/Tools/Tool.exe')
+    ],
+    undefined
+  )
+
+  expect(result.failures.map((failure) => failure.appName)).toEqual(['osk.exe', 'osk.exe', 'Tool'])
 })
 
 // #638: a kill failure must be written to main-error.log, not just
@@ -8342,8 +8488,10 @@ test('kill is NOT reported successful when taskkill failed and the post-kill tas
   expect(result.failedCount).toBe(1)
   expect(result.closedCount).toBe(0)
   expect(result.failures).toHaveLength(1)
+  // Named by its slot, which has no name set, so by the exe without `.exe`:
+  // what the profile switch calls the same app (#1168).
   expect(result.failures[0]).toMatchObject({
-    appName: 'access-denied-app.exe',
+    appName: 'access-denied-app',
     reason: 'access_denied'
   })
   // The unclosed-process entry must be registered so the UI surfaces the
@@ -9762,6 +9910,11 @@ test('the tray leaves an untracked prompt alone while its launch is still runnin
     expect(elevatedHostKills).toEqual([])
     expect(stillPending).toBe(true)
     expect(killResult.strandedConsentPrompts).toBeUndefined()
+    // And the toast says so. The 1.3.1 smoke read "One app may have started"
+    // here while the prompt sat unanswered on screen (#1168).
+    expect(launchResult.message).toBe(
+      'Launch cancelled: closed apps instead. One app is still waiting for administrator permission and will start if you answer Yes to the Windows prompt.'
+    )
   } finally {
     vi.useRealTimers()
   }
@@ -9771,13 +9924,64 @@ test('the tray leaves an untracked prompt alone after its grace window too (#873
   vi.useFakeTimers()
   try {
     const { ELEVATED_HANDOFF_MAX_WAIT_MS } = await import('../../src/main/processes/spawn')
-    const { killResult, stillPending } = await trayCloseAppsDuringUntrackedLaunch(
+    const { killResult, launchResult, stillPending } = await trayCloseAppsDuringUntrackedLaunch(
       ELEVATED_HANDOFF_MAX_WAIT_MS + 10
     )
 
     expect(elevatedHostKills).toEqual([])
     expect(stillPending).toBe(true)
     expect(killResult.strandedConsentPrompts).toBeUndefined()
+    // Past the grace window the sequence had stopped waiting on the prompt,
+    // which is the `unknown` fate. Still waiting, not "may have started" (#1168).
+    expect(launchResult.message).toContain(
+      'One app is still waiting for administrator permission and will start if you answer Yes'
+    )
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The other half of #1168: the hedge stays for the one case nobody can answer.
+// A Close Apps reached the host after it had already exited, so the kill
+// stranded nothing and the callback that would say whether the app started has
+// not run yet. "Still waiting" would be as wrong here as "may have started" was
+// for a prompt left on screen.
+test('a stopped launch still hedges a host that exited before anyone heard how (#1168)', async () => {
+  vi.useFakeTimers()
+  try {
+    markExistingPath('C:/Tools/Admin Tool.exe')
+    markExistingPath('C:/Games/Race.exe')
+    spawnErrors.set('C:/Tools/Admin Tool.exe', makeAccessDeniedError())
+    elevatedLaunchHangs = true
+    storeData.launchDelayMs = 5000
+
+    const { launchProfileApps, killLaunchedApps, hasPendingElevatedHandoffForPath } =
+      await loadProcessModulesWithStore({
+        appPaths: { admin: 'C:/Tools/Admin Tool.exe' },
+        gamePaths: { ac: 'C:/Games/Race.exe' }
+      })
+
+    const launchPromise = launchProfileApps(sender, 'ac', [
+      'C:/Tools/Admin Tool.exe',
+      'C:/Games/Race.exe'
+    ])
+    await vi.advanceTimersByTimeAsync(10)
+
+    elevatedHostKillFails = true
+    const killPromise = killLaunchedApps('ac')
+    await vi.advanceTimersByTimeAsync(0)
+    await killPromise
+    const launchResult = await launchPromise
+
+    // The precondition, loudly: the cancel took the handoff out of the
+    // registry without killing anything, so neither a kill nor a prompt left
+    // on screen explains it.
+    expect(elevatedHostKills).toEqual([])
+    expect(hasPendingElevatedHandoffForPath('C:/Tools/Admin Tool.exe')).toBe(false)
+    expect(launchResult.cancelled).toBe(true)
+    expect(launchResult.message).toBe(
+      'Launch cancelled: closed apps instead. One app may have started with administrator permission and could not be closed from here.'
+    )
   } finally {
     vi.useRealTimers()
   }
@@ -9818,9 +10022,13 @@ test('a departure mid-launch kills the leaving prompt and spares the game (#873)
     const launchResult = await launchPromise
 
     expect(elevatedHostKills).toEqual([0])
-    // The game is still behind its prompt, and the summary says it may start.
+    // The game is still behind its prompt, and the summary says that answering
+    // it starts the game. Not "may have started": the departure spared that host
+    // on purpose, so it is known to be waiting (#1168).
     expect(launchResult.cancelled).toBe(true)
-    expect(launchResult.message).toContain('One app may have started')
+    expect(launchResult.message).toBe(
+      'Launch cancelled: closed apps instead. One app is still waiting for administrator permission and will start if you answer Yes to the Windows prompt.'
+    )
 
     const killPromise = killLaunchedApps('ac')
     await vi.advanceTimersByTimeAsync(0)
