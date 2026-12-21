@@ -10,16 +10,23 @@ import { setSwitchingGames } from './launchState'
  * but the store keeps naming the profile being left until the row's
  * `set-active-profile` lands, one reply, a running-apps refresh and a second
  * IPC later. Main used to know nothing about that span, so anything reading the
- * active profile in it read the wrong one: external adoption surfaced the
+ * active profile in it read the wrong one: the running-apps scan surfaced the
  * outgoing profile's companions for a switch to an untracked profile (#840), and
  * #987's watcher could start a launch that made the commit refuse with
- * `launch-active`, leaving a half switch.
+ * `launch-active`, leaving a half switch. The claim carries the incoming
+ * profile's id, and the scan judges the game by that profile while it is held.
  *
  * The switch takes the claim right after its close phase, while its own launch
  * controller is still registered, so the two overlap and no gap opens when the
  * sequence ends. Its token rides on every reply from there on. The row gives it
  * back on any exit that does not reach the commit (`release-profile-switch`),
- * and `set-active-profile` releases it in main whatever it answers.
+ * and `set-active-profile` ends it in main whatever it answers.
+ *
+ * A claim that ends WITHOUT a commit calls the abandoned handler, which the
+ * running-apps module sets to a forced publish. The scan goes back to the
+ * stored profile then, and the renderer may still be drawing the incoming one
+ * from its own refresh, which no scan corrects: the change gate compares with
+ * the last snapshot SENT, and that one never showed the incoming profile.
  *
  * Two backstops for a row that never does either. The owner's webContents
  * going away releases its claims at once. And a claim the row still holds
@@ -29,7 +36,8 @@ import { setSwitchingGames } from './launchState'
  *
  * A leaf beside `launchState.ts`, which mirrors the games held here into the
  * pushed state. It imports nothing else, so `running.ts` and `spawn.ts` can
- * both ask it without an import cycle.
+ * both ask it without an import cycle, and the publish it needs arrives as a
+ * handler for the same reason.
  */
 
 /**
@@ -37,8 +45,8 @@ import { setSwitchingGames } from './launchState'
  * reply and the commit the row runs one running-apps refresh (a process read,
  * coalesced with the poll's) and one IPC, which take well under a second and
  * seconds at worst, so a minute only ever runs out on a row that is gone. A
- * leaked claim holds its game (no adoption, and later no watcher start) for at
- * most this long. Within the 30 to 120 s the #987 plan allows.
+ * leaked claim holds its game (judged by a profile that is not active, and
+ * later no watcher start) for at most this long. Within the 30 to 120 s the #987 plan allows.
  */
 export const PROFILE_SWITCH_CLAIM_BACKSTOP_MS = 60_000
 
@@ -48,6 +56,7 @@ type ClaimOwner = Pick<WebContents, 'id' | 'once'>
 interface ProfileSwitchClaim {
   token: string
   ownerId: number
+  incomingProfileId: string
   claimedAt: number
   backstop?: ReturnType<typeof setTimeout>
 }
@@ -63,6 +72,7 @@ const claims = new Map<string, ProfileSwitchClaim>()
 // pile listeners onto it.
 const watchedOwners = new Set<number>()
 let nextToken = 1
+let onAbandoned: (() => void) | undefined
 
 function syncSwitchingGames(): void {
   setSwitchingGames(claims.keys())
@@ -74,29 +84,45 @@ function dropClaim(gameKey: string, claim: ProfileSwitchClaim): void {
 }
 
 /**
- * Hold `gameKey`'s profile switch for `owner` until it commits. Returns the
- * token the row gives back with `releaseProfileSwitch` when it does not commit.
+ * What to do when a claim ends without its commit: refused, cancelled, failed,
+ * timed out, or its window gone. One handler, set by `running.ts` at load.
+ */
+export function setProfileSwitchAbandonedHandler(handler: () => void): void {
+  onAbandoned = handler
+}
+
+/**
+ * Hold `gameKey`'s profile switch to `incomingProfileId` for `owner` until it
+ * commits. Returns the token the row gives back with `releaseProfileSwitch`
+ * when it does not commit.
  *
  * The backstop does not start here: the switch's own sequence can run for
  * minutes (launch delays, consent prompts) and its controller holds the game
  * meanwhile. `armProfileSwitchBackstop` starts it when the switch replies.
  */
-export function claimProfileSwitch(gameKey: string, owner: ClaimOwner): string {
+export function claimProfileSwitch(
+  gameKey: string,
+  owner: ClaimOwner,
+  incomingProfileId: string
+): string {
+  // Replaced, not abandoned: the game is still mid-switch, under the new claim.
   const previous = claims.get(gameKey)
   if (previous) dropClaim(gameKey, previous)
 
   const token = `switch-${nextToken++}`
-  claims.set(gameKey, { token, ownerId: owner.id, claimedAt: Date.now() })
+  claims.set(gameKey, { token, ownerId: owner.id, incomingProfileId, claimedAt: Date.now() })
 
   if (!watchedOwners.has(owner.id)) {
     watchedOwners.add(owner.id)
     const ownerId = owner.id
     owner.once('destroyed', () => {
       watchedOwners.delete(ownerId)
+      const before = claims.size
       claims.forEach((claim, claimedGameKey) => {
         if (claim.ownerId === ownerId) dropClaim(claimedGameKey, claim)
       })
       syncSwitchingGames()
+      if (claims.size < before) onAbandoned?.()
     })
   }
 
@@ -121,16 +147,38 @@ export function armProfileSwitchBackstop(gameKey: string, token: string): void {
 }
 
 /**
- * Give back `gameKey`'s claim. With a token, only the claim that token names:
- * a late release from an older switch must not free the one that replaced it.
- * Without one, any claim for the game: that is the commit, after which the
- * store is the truth for the game whoever claimed it.
+ * End `gameKey`'s claim WITHOUT a commit, and tell the abandoned handler. With
+ * a token, only the claim that token names: a late release from an older
+ * switch must not free the one that replaced it. Without one, any claim for
+ * the game: that is a refused commit, after which the store is the truth for
+ * the game whoever claimed it.
  */
 export function releaseProfileSwitch(gameKey: string, token?: string): void {
   const claim = claims.get(gameKey)
   if (!claim || (token !== undefined && claim.token !== token)) return
   dropClaim(gameKey, claim)
   syncSwitchingGames()
+  onAbandoned?.()
+}
+
+/**
+ * End `gameKey`'s claim because the switch committed. Quiet: the commit
+ * publishes the running apps itself, with the store already naming the
+ * profile the claim did.
+ */
+export function commitProfileSwitch(gameKey: string): void {
+  const claim = claims.get(gameKey)
+  if (!claim) return
+  dropClaim(gameKey, claim)
+  syncSwitchingGames()
+}
+
+/**
+ * The profile `gameKey` is being switched to, while its switch is held. The
+ * token stays in here: this is what the scan asks, not the right to release.
+ */
+export function getProfileSwitchIncomingProfileId(gameKey: string): string | undefined {
+  return claims.get(gameKey)?.incomingProfileId
 }
 
 /**
@@ -150,6 +198,7 @@ export function describeProfileSwitchClaims(now = Date.now()) {
   return Array.from(claims, ([gameKey, claim]) => ({
     gameKey,
     ownerId: claim.ownerId,
+    incomingProfileId: claim.incomingProfileId,
     ageMs: now - claim.claimedAt,
     backstopArmed: claim.backstop !== undefined
   }))

@@ -29,6 +29,7 @@ export {
 export {
   armProfileSwitchBackstop,
   claimProfileSwitch,
+  commitProfileSwitch,
   releaseProfileSwitch
 } from './processes/switchClaim'
 export { readRunningProcessNames, invalidateProcessNameCache } from './processes/tasklist'

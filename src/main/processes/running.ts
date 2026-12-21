@@ -2,7 +2,9 @@ import path from 'path'
 import { performance } from 'perf_hooks'
 import type { WebContents } from 'electron'
 
+import { isProfileSet, isRecord } from '../../shared/domain/guards'
 import {
+  StoredProfile,
   StoredProfileEntry,
   getActiveStoredProfile,
   getProfileTrackablePaths,
@@ -32,7 +34,11 @@ import {
   unclosedProcesses
 } from './state'
 import { isTrackedPathRunning, resolveTrackedPathStates } from './pathResolution'
-import { isProfileSwitchInFlight } from './switchClaim'
+import {
+  getProfileSwitchIncomingProfileId,
+  isProfileSwitchInFlight,
+  setProfileSwitchAbandonedHandler
+} from './switchClaim'
 import { readRunningProcessNames, type RunningProcessNamesResult } from './tasklist'
 import { isPathScopedExe } from './win32KillUtils'
 
@@ -154,19 +160,7 @@ function getExternallyAdoptableGameKeys(
   const adoptableGameKeys = new Set<string>()
 
   Object.entries(profiles || {}).forEach(([gameKey]) => {
-    // A game SimLauncher is launching or switching is by definition not a
-    // session started outside it (#840). Mid-switch the store still names the
-    // profile being left, so adopting then surfaced that profile's companions,
-    // tracked, for a switch to one with tracking off, whose own launches are
-    // never recorded (#591). The switch's claim lasts until the row commits,
-    // which `isLaunchActiveForGame` alone does not: the row refreshes the
-    // running apps after the sequence ends. Per game, so a game started
-    // outside is still adopted while ANOTHER game launches or switches.
-    if (
-      launchedGameKeys.has(gameKey) ||
-      isLaunchActiveForGame(gameKey) ||
-      isProfileSwitchInFlight(gameKey)
-    ) {
+    if (launchedGameKeys.has(gameKey)) {
       return
     }
 
@@ -197,6 +191,33 @@ function getExternallyAdoptableGameKeys(
   return adoptableGameKeys
 }
 
+/**
+ * The profile the scan judges a game by (#840): while the game's profile switch
+ * is held, the INCOMING one, otherwise the stored active one.
+ *
+ * Mid-switch the store still names the profile being left until the row
+ * commits, so reading it there surfaced that profile's companions, tracked and
+ * adopted, for a switch to one with tracking off. Judging by the incoming
+ * profile makes the strip show, during the switch, what it will show after
+ * the commit. Every place the scan reads "the game's profile" goes through
+ * here, so tracking, the tracked paths and each entry's role cannot disagree.
+ *
+ * Matched by exact id. `resolveNamedProfile` answers an unknown id with the
+ * first profile, so a profile deleted mid-switch would be judged by one nobody
+ * picked; the stored active profile is what stays true if the commit refuses.
+ */
+function getScanProfile(
+  gameKey: string,
+  profileEntry: StoredProfileEntry | undefined
+): StoredProfile | undefined {
+  const incomingId = getProfileSwitchIncomingProfileId(gameKey)
+  const incoming =
+    incomingId !== undefined && isProfileSet(profileEntry)
+      ? profileEntry.profiles.find((profile) => isRecord(profile) && profile.id === incomingId)
+      : undefined
+  return incoming ?? getActiveStoredProfile(profileEntry)
+}
+
 // A profile's tracked companion utilities are surfaced once that profile has at
 // least one app surfaced (its game OR any companion launched by SimLauncher, or
 // an unclosed / mismatch entry), or its game exe is detected running externally
@@ -212,14 +233,14 @@ async function getTrackedRunningApps(
 ) {
   const trackedApps: RunningApp[] = []
   const seen = new Set<string>()
-  const roleOf = createRoleResolver((gameKey) => getActiveStoredProfile(profiles?.[gameKey]))
+  const roleOf = createRoleResolver((gameKey) => getScanProfile(gameKey, profiles?.[gameKey]))
 
   Object.entries(profiles || {}).forEach(([gameKey, profileEntry]) => {
     if (!adoptedOrLaunchedGameKeys.has(gameKey)) {
       return
     }
 
-    const profile = getActiveStoredProfile(profileEntry)
+    const profile = getScanProfile(gameKey, profileEntry)
 
     if (!isProcessTrackingEnabled(profile)) {
       return
@@ -303,6 +324,11 @@ export function registerProcessScanObserver(observer: ProcessScanObserver): void
  * same reason auto-close consults this primitive before reading an absence as
  * an exit (#204). A toggle saved mid-launch is simply applied by the next
  * publish, once the sequence has ended and the store agrees with itself.
+ *
+ * A held switch claim is skipped for the same reason (#840): the sequence has
+ * ended, but the store names the outgoing profile until the row commits, and
+ * the row refreshes the running apps first. The commit publishes again, by
+ * which time the store does agree.
  */
 function reconcileUntrackedGames(): void {
   pruneUntrackedGames(
@@ -311,6 +337,7 @@ function reconcileUntrackedGames(): void {
         .filter(
           ([gameKey, profileEntry]) =>
             !isLaunchActiveForGame(gameKey) &&
+            !isProfileSwitchInFlight(gameKey) &&
             !isProcessTrackingEnabled(getActiveStoredProfile(profileEntry))
         )
         .map(([gameKey]) => gameKey)
@@ -384,13 +411,15 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
       candidatePaths.add(appPath)
     }
   }
+  // Mid-switch the incoming profile's paths as well as the stored one's (#840):
+  // the scan judges the game by the incoming profile, and a path the tick never
+  // resolved answers "running", so one only the incoming profile tracks would
+  // be drawn whether it runs or not.
   Object.entries(profiles || {}).forEach(([gameKey, profileEntry]) => {
-    getProfileTrackablePaths(
-      gameKey,
-      getActiveStoredProfile(profileEntry),
-      appPaths,
-      gamePaths
-    ).forEach(addCandidate)
+    new Set([getActiveStoredProfile(profileEntry), getScanProfile(gameKey, profileEntry)]).forEach(
+      (profile) =>
+        getProfileTrackablePaths(gameKey, profile, appPaths, gamePaths).forEach(addCandidate)
+    )
   })
   Object.values(gamePaths || {}).forEach((gamePath) => {
     if (isValidExePath(gamePath)) {
@@ -527,7 +556,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
         return
       }
 
-      const profile = getActiveStoredProfile(profiles[entry.gameKey])
+      const profile = getScanProfile(entry.gameKey, profiles[entry.gameKey])
       const secondaries = Array.isArray(profile?.trackedProcessPaths)
         ? profile.trackedProcessPaths.filter((candidate) => isTrackableSecondaryExe(candidate))
         : []
@@ -581,7 +610,7 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
   // that record does not move when the game path is edited mid-session. Any
   // entry is also the game when its profile lists it under "Secondary
   // executables to watch" (#932, #946).
-  const roleOf = createRoleResolver((gameKey) => getActiveStoredProfile(profiles[gameKey]))
+  const roleOf = createRoleResolver((gameKey) => getScanProfile(gameKey, profiles[gameKey]))
 
   const launchedApps: RunningApp[] = Array.from(runningProcesses.values()).map((appProcess) => ({
     path: appProcess.path,
@@ -818,6 +847,17 @@ export function publishRunningApps(
   publishRunningAppsPromise = next
   return publishRunningAppsPromise
 }
+
+// A switch that ends without its commit sends the scan back to the stored
+// profile, while the renderer may still draw the incoming one from its own
+// refresh (#840). The next 'scan' would compare equal to the last snapshot
+// sent and be dropped, so this one is not a scan. Registered here, at load,
+// because `switchClaim.ts` is a leaf and cannot import this module.
+setProfileSwitchAbandonedHandler(() => {
+  publishRunningApps('config').catch((err) => {
+    console.error('Failed to publish running apps after an abandoned profile switch:', err)
+  })
+})
 
 /**
  * Pick the delay until the next process scan. FAST while the poll is earning its

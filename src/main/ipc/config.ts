@@ -37,6 +37,7 @@ import {
   abortActiveLaunches,
   cancelDepartingHandoffs,
   cancelPendingElevatedHandoffs,
+  commitProfileSwitch,
   isLaunchActiveForGame,
   publishRunningApps,
   releaseProfileSwitch
@@ -380,6 +381,34 @@ function commitProfileSet(
   return { success: true }
 }
 
+/** `set-active-profile` without its argument check and its switch claim. */
+function setActiveProfile(gameKey: string, profileId: string) {
+  const storedEntry = getStoredProfiles()[gameKey]
+  const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
+  // A profile deleted after the menu was drawn gets nothing written. Falling
+  // back to another one would switch to a profile the user never picked.
+  const nextSet =
+    storedSet && hasStoredNamedProfile(gameKey, profileId)
+      ? getSanitizedProfileSet(gameKey, { ...storedSet, activeProfileId: profileId })
+      : undefined
+  if (!nextSet) {
+    return { success: false, reason: 'profile-missing' as const, profileSet: storedSet }
+  }
+  // Returned rather than pushed. The switch's own toast says it, so a screen
+  // reader hears one announcement: a pushed toast is a second write to the
+  // same live region, and only the last one is read (#879). This handler has
+  // one caller, which reads it.
+  let strandedConsentPrompts = 0
+  const commit = commitProfileSet(gameKey, nextSet, (count) => {
+    strandedConsentPrompts = count
+  })
+  return {
+    ...commit,
+    profileSet: commit.success ? nextSet : storedSet,
+    ...(strandedConsentPrompts > 0 ? { strandedConsentPrompts } : {})
+  }
+}
+
 export function registerConfigHandlers(): void {
   // export-config: writes only the sanitised subset of the store (via
   // getSupportedConfigValues) so internal migration flags and transient keys
@@ -615,37 +644,16 @@ export function registerConfigHandlers(): void {
     if (typeof gameKey !== 'string' || typeof profileId !== 'string') {
       return { success: false, reason: 'profile-missing' }
     }
+    const reply = setActiveProfile(gameKey, profileId)
     // The switch's claim ends here whatever the answer (#987 criterion 3,
     // #840): after this handler the store is the truth for the game, written
     // or not, and a refusal that kept the claim would hold the game while the
-    // row has already given up. First, so every reply below releases it. The
-    // handler is synchronous to the write, so nothing in main can see the
-    // claim gone and the old profile still stored.
-    releaseProfileSwitch(gameKey)
-    const storedEntry = getStoredProfiles()[gameKey]
-    const storedSet = isStoredProfileSet(storedEntry) ? storedEntry : undefined
-    // A profile deleted after the menu was drawn gets nothing written. Falling
-    // back to another one would switch to a profile the user never picked.
-    const nextSet =
-      storedSet && hasStoredNamedProfile(gameKey, profileId)
-        ? getSanitizedProfileSet(gameKey, { ...storedSet, activeProfileId: profileId })
-        : undefined
-    if (!nextSet) {
-      return { success: false, reason: 'profile-missing', profileSet: storedSet }
-    }
-    // Returned rather than pushed. The switch's own toast says it, so a screen
-    // reader hears one announcement: a pushed toast is a second write to the
-    // same live region, and only the last one is read (#879). This handler has
-    // one caller, which reads it.
-    let strandedConsentPrompts = 0
-    const commit = commitProfileSet(gameKey, nextSet, (count) => {
-      strandedConsentPrompts = count
-    })
-    return {
-      ...commit,
-      profileSet: commit.success ? nextSet : storedSet,
-      ...(strandedConsentPrompts > 0 ? { strandedConsentPrompts } : {})
-    }
+    // row has already given up. A refusal also republishes, since the scan
+    // drew the incoming profile and the store kept the old one. Synchronous
+    // with the write, so nothing in main sees the claim and the store disagree.
+    if (reply.success) commitProfileSwitch(gameKey)
+    else releaseProfileSwitch(gameKey)
+    return reply
   })
 
   ipcMain.handle('save-profiles', (_event, profiles: unknown) => {

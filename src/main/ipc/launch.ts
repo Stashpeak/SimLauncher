@@ -384,7 +384,7 @@ export function registerLaunchHandlers(): void {
         // switch's controller is still registered, so the two overlap and no
         // gap opens when the sequence ends. Every reply from here carries it,
         // through `closePhase`, for the row to give back if it does not commit.
-        switchClaim = claimProfileSwitch(gameKey, event.sender)
+        switchClaim = claimProfileSwitch(gameKey, event.sender, toProfileId)
 
         // Each killed host left its consent prompt on screen (#809), whether
         // the leaving cancel above or the kill phase got to it.
