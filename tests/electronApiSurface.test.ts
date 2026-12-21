@@ -49,6 +49,8 @@ test('every invoked IPC channel has a main-process handler and no stale handler 
   assert.ok(invokedChannels.has('restart-app'))
   // Main's launch state is read on mount (#987).
   assert.ok(invokedChannels.has('get-launch-state'))
+  // The row gives back a profile switch's claim on an exit that does not commit (#987).
+  assert.ok(invokedChannels.has('release-profile-switch'))
 })
 
 test('preload declarations stay aligned with exposed Electron APIs', () => {
@@ -71,6 +73,7 @@ test('preload declarations stay aligned with exposed Electron APIs', () => {
   // Main's launch state: a read on mount and a push on change (#987).
   assert.ok(exposedApiNames.has('getLaunchState'))
   assert.ok(exposedApiNames.has('onLaunchStateChanged'))
+  assert.ok(exposedApiNames.has('releaseProfileSwitch'))
 })
 
 // A push channel has no handler for the test above to pair it with, so a rename

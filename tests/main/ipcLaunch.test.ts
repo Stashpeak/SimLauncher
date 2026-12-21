@@ -1,4 +1,5 @@
-import { beforeEach, expect, test, vi } from 'vitest'
+import type { WebContents } from 'electron'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 type MockIpcHandler = (...args: unknown[]) => Promise<unknown>
 
@@ -72,6 +73,7 @@ async function loadLaunchHandlers() {
   })
 
   const stateModule = await import('../../src/main/processes/state')
+  const switchClaimModule = await import('../../src/main/processes/switchClaim')
   registerActiveLaunch.mockImplementation(stateModule.registerActiveLaunch)
   unregisterActiveLaunch.mockImplementation(stateModule.unregisterActiveLaunch)
 
@@ -114,7 +116,11 @@ async function loadLaunchHandlers() {
     // to the switch plan (#876).
     isLaunchAwaitingElevation: stateModule.isLaunchAwaitingElevation,
     getPendingHandoffsForSlots: stateModule.getPendingHandoffsForSlots,
-    mayRunElevated: stateModule.mayRunElevated
+    mayRunElevated: stateModule.mayRunElevated,
+    // Real, so a test can see the switch's claim held and released (#987).
+    claimProfileSwitch: switchClaimModule.claimProfileSwitch,
+    armProfileSwitchBackstop: switchClaimModule.armProfileSwitchBackstop,
+    releaseProfileSwitch: switchClaimModule.releaseProfileSwitch
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -153,7 +159,8 @@ async function loadLaunchHandlers() {
   return __ipcHandlers as Record<string, MockIpcHandler>
 }
 
-const sender = { id: 1 }
+// `once`: the switch's claim watches its owner for `destroyed` (#987).
+const sender = { id: 1, once: vi.fn() }
 const event = { sender }
 
 type PlanApp = { id: string; name: string; elevated?: boolean }
@@ -207,6 +214,17 @@ beforeEach(() => {
     failures: [],
     closedPaths: entries.map((entry) => entry.path)
   }))
+})
+
+// Every switch that gets past its close phase hands out a claim and arms its
+// 60 s backstop when it replies (#987). Released here, which clears the timer,
+// so no test leaves one ticking into the next (the #1159 leak shape #1170 fixed
+// for the running-apps poll). Imported now, before the next test resets the
+// module registry, so it is the instance this test's handlers used.
+afterEach(async () => {
+  const { releaseProfileSwitch } = await import('../../src/main/processes/switchClaim')
+  releaseProfileSwitch('iracing')
+  vi.useRealTimers()
 })
 
 test('launch-profile rejects unknown or malformed game keys without launching', async () => {
@@ -1515,4 +1533,254 @@ test("get-launch-state answers with main's launch state", async () => {
   const handlers = await loadLaunchHandlers()
 
   expect(await handlers['get-launch-state'](event)).toEqual(state)
+})
+
+// #987 criterion 3, #840: between this handler's reply and the row's commit,
+// the store still names the profile being left while the new one's apps run.
+// The switch holds a claim for that span. It is taken right after the close
+// phase, so it overlaps the switch's own registration and no gap opens when the
+// sequence ends; it rides on every reply from then on; and the row gives it
+// back through `release-profile-switch` on any exit that does not commit
+// (`set-active-profile` releases it otherwise).
+type SwitchReply = { switchClaim?: string; success?: boolean; cancelled?: boolean }
+
+async function claimModule() {
+  return import('../../src/main/processes/switchClaim')
+}
+
+test('switch-profile-apps hands out a claim that holds the game past its own sequence (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+
+  const result = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )) as SwitchReply
+
+  expect(result).toMatchObject({ success: true, switchClaim: expect.any(String) })
+  // The switch's own sequence has ended and unregistered; the claim is what
+  // still holds the game until the row commits.
+  expect(state.isLaunchActiveForGame('iracing')).toBe(false)
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+  expect(sender.once).toHaveBeenCalledWith('destroyed', expect.any(Function))
+})
+
+// Taken after the close phase and held through the incoming launch. Taken
+// before it, a switch refused at its plan check would hold a claim with no
+// reply to carry it; taken after the launch, the incoming apps would run with
+// nothing but the controller holding the game.
+test('the claim is taken after the close phase and held through the launch (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const seen: { phase: string; inFlight: boolean }[] = []
+  killProfileApps.mockImplementation(async (_gameKey: string, entries: { path: string }[]) => {
+    seen.push({ phase: 'close', inFlight: claim.isProfileSwitchInFlight('iracing') })
+    return {
+      success: true,
+      closedCount: entries.length,
+      failedCount: 0,
+      failures: [],
+      closedPaths: entries.map((entry) => entry.path)
+    }
+  })
+  launchProfileApps.mockImplementation(async () => {
+    seen.push({ phase: 'launch', inFlight: claim.isProfileSwitchInFlight('iracing') })
+    return { success: true, launchedCount: 1, skippedCount: 0 }
+  })
+
+  await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )
+
+  expect(seen).toEqual([
+    { phase: 'close', inFlight: false },
+    { phase: 'launch', inFlight: true }
+  ])
+})
+
+test('a failed start phase still returns the claim, and release-profile-switch frees it (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  launchProfileApps.mockResolvedValue({
+    success: false,
+    error: 'Failed to launch Util2.exe.',
+    launchedCount: 0,
+    skippedCount: 0,
+    failedCount: 1
+  })
+
+  const result = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )) as SwitchReply
+
+  expect(result).toMatchObject({ success: false, closePhaseRan: true })
+  expect(result.switchClaim).toEqual(expect.any(String))
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+
+  await handlers['release-profile-switch'](event, 'iracing', result.switchClaim)
+
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(false)
+})
+
+// The row releases with the token it was given. A stale token, an unknown game
+// or a malformed argument frees nothing: the IPC input is untrusted.
+test('release-profile-switch frees only the claim its token names (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  const token = claim.claimProfileSwitch('iracing', sender as unknown as WebContents)
+
+  await handlers['release-profile-switch'](event, 'iracing', 'not-the-token')
+  await handlers['release-profile-switch'](event, 'iracing')
+  await handlers['release-profile-switch'](event, 'doom', token)
+  await handlers['release-profile-switch'](event, 42, token)
+
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+})
+
+// Close Apps during the switch: the reply is `cancelled`, nothing commits, and
+// the row releases what it was handed. The claim is on the reply so it can.
+test('a cancelled switch still carries its claim for the row to release (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const state = await import('../../src/main/processes/state')
+  switchBetween([util(1)], [])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  killProfileApps.mockImplementation(async (_gameKey: string, entries: { path: string }[]) => {
+    state.abortActiveLaunches('iracing')
+    return {
+      success: true,
+      closedCount: entries.length,
+      failedCount: 0,
+      failures: [],
+      closedPaths: entries.map((entry) => entry.path)
+    }
+  })
+
+  const result = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    await confirmedIds(handlers)
+  )) as SwitchReply
+
+  expect(result).toMatchObject({ cancelled: true, switchClaim: expect.any(String) })
+})
+
+// Refused before anything closed: nothing moved and the row will not commit,
+// so there is nothing to hold.
+test('a switch refused before its close phase holds no claim (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+
+  // Confirmed nothing, while the plan would close Util1 (#879 decision 6).
+  const changed = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    []
+  )) as SwitchReply
+  getLaunchSettleRefusal.mockReturnValue('Launch is settling. Try again in 4s.')
+  const settling = (await handlers['switch-profile-apps'](
+    event,
+    'iracing',
+    'p-from',
+    'p-to',
+    []
+  )) as SwitchReply
+
+  expect(changed).toMatchObject({ success: false, changed: true })
+  expect(changed.switchClaim).toBeUndefined()
+  expect(settling.switchClaim).toBeUndefined()
+  expect(claim.isProfileSwitchInFlight()).toBe(false)
+})
+
+// A throw reaches the row as a rejected invoke that carries no token, so the
+// row could never release this claim. The handler gives it back itself.
+test('a switch that throws after its close phase releases its own claim (#987)', async () => {
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const ids = await confirmedIds(handlers)
+  launchProfileApps.mockRejectedValue(new Error('boom'))
+
+  await expect(
+    handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+  ).rejects.toThrow('boom')
+
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(false)
+})
+
+// The backstop counts from the reply. The switch's own sequence can take
+// minutes (launch delays, consent prompts) and holds the game through its
+// controller meanwhile; a clock started at the claim would release it the
+// moment a long switch replied.
+test('the backstop releases an abandoned claim 60 s after the reply, however long the switch ran (#987)', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const handlers = await loadLaunchHandlers()
+  const claim = await claimModule()
+  switchBetween([util(1)], [util(2)])
+  readRunningProcessNames.mockResolvedValue({
+    processNames: new Set(['iracingui.exe', 'util1.exe']),
+    succeeded: true
+  })
+  const ids = await confirmedIds(handlers)
+  let finishLaunch!: (value: unknown) => void
+  launchProfileApps.mockReturnValue(
+    new Promise((resolve) => {
+      finishLaunch = resolve
+    })
+  )
+
+  const reply = handlers['switch-profile-apps'](event, 'iracing', 'p-from', 'p-to', ids)
+  await vi.waitFor(() => expect(launchProfileApps).toHaveBeenCalled())
+  vi.advanceTimersByTime(5 * 60_000)
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+
+  finishLaunch({ success: true, launchedCount: 1, skippedCount: 0 })
+  await reply
+  vi.advanceTimersByTime(59_999)
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(true)
+
+  vi.advanceTimersByTime(1)
+  expect(claim.isProfileSwitchInFlight('iracing')).toBe(false)
 })

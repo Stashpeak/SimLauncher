@@ -1,4 +1,5 @@
-import { expect, test, vi, beforeEach } from 'vitest'
+import type { WebContents } from 'electron'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 /**
  * #782: a profile switch has to cancel a pending elevated (UAC) handoff left
@@ -25,9 +26,11 @@ import { expect, test, vi, beforeEach } from 'vitest'
 
 type MockIpcHandler = (...args: unknown[]) => unknown
 type StateModule = typeof import('../../src/main/processes/state')
+type SwitchClaimModule = typeof import('../../src/main/processes/switchClaim')
 
 const sendToRenderer = vi.fn()
 let state: StateModule
+let switchClaim: SwitchClaimModule
 // The handoffs whose host a cancel killed, by the name the test gave them.
 const killedHosts: string[] = []
 let nextHandoffId = 1
@@ -66,6 +69,7 @@ async function loadConfigModule(initial: StoredState) {
     }
   }))
   state = await import('../../src/main/processes/state')
+  switchClaim = await import('../../src/main/processes/switchClaim')
   vi.doMock('../../src/main/migrator', () => ({ migrateProfilesToNamedSets: vi.fn() }))
   vi.doMock('../../src/main/processes', () => ({
     publishRunningApps: vi.fn(async () => {}),
@@ -75,7 +79,9 @@ async function loadConfigModule(initial: StoredState) {
     // Real, for the same reason as the two above: the refusal is decided by
     // the registry the tests register launches into (#843). A stub would let
     // every test below pass whatever the guard does.
-    isLaunchActiveForGame: state.isLaunchActiveForGame
+    isLaunchActiveForGame: state.isLaunchActiveForGame,
+    // Real, so a test can hold a claim and see the commit free it (#987).
+    releaseProfileSwitch: switchClaim.releaseProfileSwitch
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({
@@ -678,6 +684,74 @@ test('set-active-profile refused during a launch replies with the stored set (#8
   const reply = await invoke('set-active-profile', 'ac', 'loud')
 
   expect(reply).toMatchObject({ success: false, reason: 'launch-active', profileSet: stored })
+})
+
+// #987 criterion 3, #840: the switch's claim holds the game from the switch's
+// close phase until this commit, because until the commit the store still names
+// the profile being left. Once `set-active-profile` has answered, the store is
+// the truth for that game whatever the answer was, so it releases the claim on
+// every reply: a commit, a refusal while the game launches, and a profile that
+// no longer exists. A refusal that kept the claim would hold the game for the
+// whole backstop while the row has already given up.
+describe('set-active-profile releases the switch claim (#987)', () => {
+  const owner = { id: 1, once: vi.fn() } as unknown as WebContents
+
+  afterEach(() => {
+    switchClaim.releaseProfileSwitch('ac')
+    switchClaim.releaseProfileSwitch('acc')
+  })
+
+  test('when it commits', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    switchClaim.claimProfileSwitch('ac', owner)
+
+    const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+    expect(reply).toMatchObject({ success: true })
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+  })
+
+  test('when it refuses because the game is launching', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    state.registerActiveLaunch('ac')
+    switchClaim.claimProfileSwitch('ac', owner)
+
+    const reply = await invoke('set-active-profile', 'ac', 'loud')
+
+    expect(reply).toMatchObject({ success: false, reason: 'launch-active' })
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+  })
+
+  test('when the profile no longer exists', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    switchClaim.claimProfileSwitch('ac', owner)
+
+    const reply = await invoke('set-active-profile', 'ac', 'deleted')
+
+    expect(reply).toMatchObject({ success: false, reason: 'profile-missing' })
+    expect(switchClaim.isProfileSwitchInFlight('ac')).toBe(false)
+  })
+
+  test("and leaves another game's claim alone", async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('quiet', QUIET_TO_LOUD) }
+    })
+    switchClaim.claimProfileSwitch('acc', owner)
+
+    await invoke('set-active-profile', 'ac', 'loud')
+
+    expect(switchClaim.isProfileSwitchInFlight('acc')).toBe(true)
+  })
 })
 
 // A game with no stored set yet (a legacy flat profile, or none at all) has no

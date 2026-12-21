@@ -39,13 +39,17 @@ const switchProfileAppsMock = vi.fn()
 // Controllable too: a switch that started nothing releases its lock BEFORE
 // this runs, so this is the window in which a competing launch can appear.
 const onRunningStateRefreshMock = vi.fn()
+// The row's half of main's switch claim (#987): every exit that does not reach
+// the commit gives the claim back through this.
+const releaseProfileSwitchMock = vi.fn()
 
 vi.mock('../../src/renderer/src/lib/electron', () => ({
   launchProfile: (...args: unknown[]) => launchProfileMock(...args),
   killLaunchedApps: vi.fn(),
   relaunchMissingProfile: vi.fn(),
   getProfileSwitchDiff: (...args: unknown[]) => getProfileSwitchDiffMock(...args),
-  switchProfileApps: (...args: unknown[]) => switchProfileAppsMock(...args)
+  switchProfileApps: (...args: unknown[]) => switchProfileAppsMock(...args),
+  releaseProfileSwitch: (...args: unknown[]) => releaseProfileSwitchMock(...args)
 }))
 
 vi.mock('../../src/renderer/src/lib/store', () => ({
@@ -923,5 +927,199 @@ describe("a switch whose apps moved commits past another game's launch (#1166)",
 
     expect(setActiveProfileMock).not.toHaveBeenCalled()
     expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
+  })
+})
+
+/**
+ * #987 criterion 3: main holds a switch from its close phase until the row's
+ * commit, and the claim rides on `switch-profile-apps`' reply. `set-active-profile`
+ * releases it in main, whatever it answers. Every other way out of the switch
+ * must give it back, or main holds the game (no adoption, #840, and later no
+ * watcher start) until the 60 s backstop runs out.
+ *
+ * These fit around #1166's late check, they do not change it: the refusal is
+ * the same, and only the claim's release is added on the way out.
+ */
+describe('the row gives back the switch claim on every exit that does not commit (#987)', () => {
+  const CLAIM = 'switch-claim-1'
+
+  async function confirmClosingSwitch(): Promise<void> {
+    await mountRow(true)
+    await clickProfile('Race')
+    const confirm = Array.from(document.body.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Switch Profile')
+    )
+    await act(async () => {
+      confirm!.click()
+    })
+    await settle()
+  }
+
+  beforeEach(() => {
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan({ close: ['SimHub'] }))
+  })
+
+  // A switch main ran that moved nothing keeps the running row's rule, so
+  // another game's launch beginning during the refresh refuses it (#1166's
+  // control). Refused here, after main handed the claim over.
+  test('a late refusal releases the switch claim', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: [],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    let settleRefresh: (() => void) | undefined
+    onRunningStateRefreshMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleRefresh = () => resolve()
+        })
+    )
+    await confirmClosingSwitch()
+    expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+    await act(async () => {
+      settleRefresh?.()
+    })
+    await settle()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
+    expect(releaseProfileSwitchMock).toHaveBeenCalledTimes(1)
+    expect(releaseProfileSwitchMock).toHaveBeenCalledWith(GAME.key, CLAIM)
+  })
+
+  // Close Apps during the switch: nothing commits, so the claim goes back.
+  test('a cancelled switch releases the switch claim', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: false,
+      cancelled: true,
+      closePhaseRan: true,
+      message: 'Launch cancelled: closed apps instead.',
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+
+    await confirmClosingSwitch()
+
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(releaseProfileSwitchMock).toHaveBeenCalledTimes(1)
+    expect(releaseProfileSwitchMock).toHaveBeenCalledWith(GAME.key, CLAIM)
+  })
+
+  test('a thrown error after the switch replied releases the switch claim', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    onRunningStateRefreshMock.mockRejectedValue(new Error('refresh failed'))
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await confirmClosingSwitch()
+
+    expect(notifyMock).toHaveBeenCalledWith('Failed to switch profile', 'error')
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(releaseProfileSwitchMock).toHaveBeenCalledWith(GAME.key, CLAIM)
+    consoleError.mockRestore()
+  })
+
+  // The commit itself failing in transit: main may never have run it, so the
+  // row cannot know the claim went, and gives it back. A release main has
+  // already done is a no-op there.
+  test('a commit that throws releases the switch claim', async () => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    setActiveProfileMock.mockRejectedValue(new Error('ipc gone'))
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await confirmClosingSwitch()
+
+    expect(releaseProfileSwitchMock).toHaveBeenCalledWith(GAME.key, CLAIM)
+    consoleError.mockRestore()
+  })
+
+  // Main released it when it answered the commit, either way, so the row sends
+  // nothing more.
+  test.each([
+    ['commits', { success: true, profileSet: PROFILE_SET }],
+    [
+      'is refused by main',
+      {
+        success: false,
+        reason: 'launch-active',
+        error: 'Still launching.',
+        profileSet: PROFILE_SET
+      }
+    ]
+  ])('a commit main answers leaves the release to main (it %s)', async (_label, reply) => {
+    switchProfileAppsMock.mockResolvedValue({
+      success: true,
+      closePhaseRan: true,
+      closed: ['SimHub'],
+      launchedCount: 0,
+      switchClaim: CLAIM
+    })
+    setActiveProfileMock.mockResolvedValue(reply)
+
+    await confirmClosingSwitch()
+
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+    expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
+  })
+
+  // Measured for the handoff's NOT VERIFIED item: an empty diff never calls
+  // `switch-profile-apps`, so it never claims, and #864's late refusal still
+  // guards it. On a running row whose plan is empty, and on a row with nothing
+  // running, which never asks main for a plan at all.
+  test('an empty-diff switch never claims and keeps its late refusal', async () => {
+    getProfileSwitchDiffMock.mockResolvedValue(switchPlan())
+    let settleRefresh: (() => void) | undefined
+    onRunningStateRefreshMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleRefresh = () => resolve()
+        })
+    )
+    await mountRow(true)
+    await clickProfile('Race')
+    await settle()
+
+    await act(async () => {
+      void lock!.run(ANOTHER, () => new Promise(() => {}))
+    })
+    await act(async () => {
+      settleRefresh?.()
+    })
+    await settle()
+
+    expect(getProfileSwitchDiffMock).toHaveBeenCalledTimes(1)
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).not.toHaveBeenCalled()
+    expect(warnings()).toEqual(['Another game is launching. Try again when it finishes.'])
+    expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
+  })
+
+  test('a switch on a row with nothing running never reaches main and never claims', async () => {
+    await mountRow(false)
+    await clickProfile('Race')
+    await settle()
+
+    expect(getProfileSwitchDiffMock).not.toHaveBeenCalled()
+    expect(switchProfileAppsMock).not.toHaveBeenCalled()
+    expect(setActiveProfileMock).toHaveBeenCalledWith('race')
+    expect(releaseProfileSwitchMock).not.toHaveBeenCalled()
   })
 })
