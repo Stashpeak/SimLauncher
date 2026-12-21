@@ -8113,28 +8113,34 @@ test('a surviving same-named service in session 0 is not reported as elevated (#
 // for actually died leaves no image in the post-kill tasklist, so no path needs
 // discriminating and no enumeration runs. Without this the fix would add a
 // PowerShell spawn to every Close Apps click.
-test('a close with nothing surviving runs no enumeration at all (#674)', async () => {
-  markExistingPath('C:/Tools/SimHub.exe')
-  registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '1234')
-  processNames.add('simhub.exe')
-  processNamesGoneAfterKill.add('simhub.exe')
-  const { killLaunchedApps } = await loadProcessModulesWithStore({
-    profiles: {
-      ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
-    },
-    appPaths: { simhub: 'C:/Tools/SimHub.exe' }
-  })
+test(
+  'a close with nothing surviving runs no enumeration at all (#674)',
+  {
+    repeats: Number(process.env.SIMLAUNCHER_DIAG_1159_REPEATS ?? 0)
+  },
+  async () => {
+    markExistingPath('C:/Tools/SimHub.exe')
+    registerProcess('C:/Tools/SimHub.exe', 'simhub.exe', '1234')
+    processNames.add('simhub.exe')
+    processNamesGoneAfterKill.add('simhub.exe')
+    const { killLaunchedApps } = await loadProcessModulesWithStore({
+      profiles: {
+        ac: { activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default' }] }
+      },
+      appPaths: { simhub: 'C:/Tools/SimHub.exe' }
+    })
 
-  await killLaunchedApps('ac')
+    await killLaunchedApps('ac')
 
-  const enumerations = execFileCalls.filter(
-    (call) =>
-      call.command === 'powershell.exe' &&
-      typeof (call.options.env as Record<string, string> | undefined)
-        ?.SIMLAUNCHER_TARGET_PROCESS_NAMES === 'string'
-  )
-  expect(enumerations).toHaveLength(0)
-})
+    const enumerations = execFileCalls.filter(
+      (call) =>
+        call.command === 'powershell.exe' &&
+        typeof (call.options.env as Record<string, string> | undefined)
+          ?.SIMLAUNCHER_TARGET_PROCESS_NAMES === 'string'
+    )
+    expect(enumerations).toHaveLength(0)
+  }
+)
 
 // The closable set answers "would Close Apps do anything?", so a
 // same-named stranger must not make it say yes — that would offer the user an

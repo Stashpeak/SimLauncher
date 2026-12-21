@@ -21,19 +21,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: file-order, shard: 1, iterations: 25 }
-          - { mode: file-order, shard: 2, iterations: 25 }
-          - { mode: file-shuffle, shard: 1, iterations: 25 }
-          - { mode: file-shuffle, shard: 2, iterations: 25 }
-          - { mode: file-shuffle, shard: 3, iterations: 25 }
-          - { mode: file-shuffle, shard: 4, iterations: 25 }
-          - { mode: suite, shard: 1, iterations: 8 }
-          - { mode: suite, shard: 2, iterations: 8 }
-          - { mode: suite, shard: 3, iterations: 8 }
-          - { mode: enum-win, shard: 1, iterations: 30 }
-          - { mode: enum-win-churn, shard: 1, iterations: 30 }
+          - { mode: target-repeat, shard: 1, iterations: 10 }
+          - { mode: target-repeat, shard: 2, iterations: 10 }
+          - { mode: target-repeat, shard: 3, iterations: 10 }
+          - { mode: target-repeat-control, shard: 1, iterations: 10 }
     env:
       SIMLAUNCHER_DIAG_1159: '1'
+      # Only read by the target-repeat modes: repeats the asserting test so a
+      # leaked 2 s poll tick has several chances to land inside it.
+      SIMLAUNCHER_DIAG_1159_REPEATS: '200'
       NO_COLOR: '1'
     steps:
       - name: Checkout
@@ -67,14 +63,18 @@ jobs:
           fi
           for i in $(seq 1 ${{ matrix.iterations }}); do
             seed=$(( (RANDOM << 15) | RANDOM ))
+            leaker='killProfileApps publishes promptly when untracked app remains elevated|the Close Apps publish is not taken under the hold'
+            target='a close with nothing surviving runs no enumeration'
             case "${{ matrix.mode }}" in
-              file-order) cmd="npx vitest run --project main tests/main/processes.test.ts" ;;
-              file-shuffle) cmd="npx vitest run --project main tests/main/processes.test.ts --sequence.shuffle --sequence.seed=$seed" ;;
-              suite) cmd="npx vitest run" ;;
-              enum-win|enum-win-churn) cmd="npx vitest run --project main tests/main/processEnumeration.win.test.ts" ;;
+              file-order) cmd=(npx vitest run --project main tests/main/processes.test.ts) ;;
+              file-shuffle) cmd=(npx vitest run --project main tests/main/processes.test.ts --sequence.shuffle "--sequence.seed=$seed") ;;
+              suite) cmd=(npx vitest run) ;;
+              enum-win|enum-win-churn) cmd=(npx vitest run --project main tests/main/processEnumeration.win.test.ts) ;;
+              target-repeat) cmd=(npx vitest run --project main tests/main/processes.test.ts -t "$leaker|$target") ;;
+              target-repeat-control) cmd=(npx vitest run --project main tests/main/processes.test.ts -t "$target") ;;
             esac
-            echo "::group::iteration $i ($cmd)"
-            if $cmd > "out/run-$i.txt" 2>&1; then rc=0; else rc=$?; fails=$((fails + 1)); fi
+            echo "::group::iteration $i (${cmd[*]})"
+            if "${cmd[@]}" > "out/run-$i.txt" 2>&1; then rc=0; else rc=$?; fails=$((fails + 1)); fi
             echo "exit $rc"
             grep -E "FAIL|AssertionError|Tests +[0-9]|\[1159-LEAK\]" "out/run-$i.txt" | cut -c1-600 || true
             echo "::endgroup::"
