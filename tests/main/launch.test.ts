@@ -139,7 +139,8 @@ vi.mock('../../src/main/processes', async () => {
     claimProfileSwitch: () => 'switch-claim',
     armProfileSwitchBackstop: () => {},
     releaseProfileSwitch: () => {},
-    getProfileSwitchLaunchRefusal: () => undefined
+    getProfileSwitchLaunchRefusal: () => undefined,
+    beginProfileSwitch: () => () => {}
   }
 })
 

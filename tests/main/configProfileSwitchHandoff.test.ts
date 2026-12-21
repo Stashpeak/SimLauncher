@@ -46,7 +46,14 @@ interface StoredState {
 
 let storedState: StoredState = {}
 
-async function loadConfigModule(initial: StoredState) {
+/**
+ * `extraProcesses` adds to, or replaces, what the mocked processes module
+ * exports, for a test that also registers the launch handlers (#1178).
+ */
+async function loadConfigModule(
+  initial: StoredState,
+  extraProcesses: () => Record<string, unknown> = () => ({})
+) {
   const { clearIpcHandlers } = await import('electron')
   ;(clearIpcHandlers as () => void)()
   storedState = { customSlots: 1, ...initial }
@@ -90,8 +97,9 @@ async function loadConfigModule(initial: StoredState) {
     // Real, so a test can hold a claim and see the commit free it (#987).
     commitProfileSwitch: switchClaim.commitProfileSwitch,
     getProfileSwitchCommitRefusal: switchClaim.getProfileSwitchCommitRefusal,
-    isProfileSwitchInFlight: switchClaim.isProfileSwitchInFlight,
-    releaseProfileSwitch: switchClaim.releaseProfileSwitch
+    isProfileSwitchActive: switchClaim.isProfileSwitchActive,
+    releaseProfileSwitch: switchClaim.releaseProfileSwitch,
+    ...extraProcesses()
   }))
   vi.doMock('../../src/main/tray', () => ({ applyTrayVisibility: vi.fn() }))
   vi.doMock('../../src/main/window', () => ({
@@ -1042,6 +1050,144 @@ describe('save-profile while a switch holds the game (#840)', () => {
     const reply = await saveProfile('ac', withFresh)
 
     expect(reply).toMatchObject({ success: true })
+    expect(storedActiveProfileId('ac')).toBe('fresh')
+  })
+})
+
+// Astra on #1176, #1178. The switch registers its launch controller, reads the
+// process list and closes the leaving apps, and only then takes its claim. A
+// check that asked only the claim let a row that remounted mid-switch create a
+// profile and make it active, or commit a token-less switch, in those seconds,
+// and the switch's commit then wrote its own profile over that choice. So the
+// active profile is protected from the switch's registration to its commit.
+// The launch handlers run for real here over the same store; the process read
+// and the kill are held open at the moment each shape lands.
+describe('a switch protects the active profile from its registration (#1178)', () => {
+  type Phase = 'scan' | 'kill'
+  let phase: Phase = 'scan'
+  let reached: () => void = () => {}
+  let resume: () => void = () => {}
+  let reachedGate: Promise<void> = Promise.resolve()
+  let gate: Promise<void> = Promise.resolve()
+
+  function armGate(at: Phase): void {
+    phase = at
+    reachedGate = new Promise((resolve) => (reached = resolve))
+    gate = new Promise((resolve) => (resume = resolve))
+  }
+
+  // The real claim and launch registry, with the process reads and the kill
+  // the switch goes through stubbed: the process read stops while the switch's
+  // controller is registered, the kill stops when the phase says so.
+  const switchProcesses = () => ({
+    ...state,
+    ...switchClaim,
+    isAnyLaunchActive: () => false,
+    getLaunchSettleRefusal: () => undefined,
+    getLaunchSettleRemainingMs: () => 0,
+    mayRunElevated: () => false,
+    isLaunchAwaitingElevation: () => false,
+    getPendingHandoffsForSlots: () => [],
+    readRunningProcessNames: async () => {
+      if (phase === 'scan' && state.isLaunchActiveForGame('ac')) {
+        reached()
+        await gate
+      }
+      return { processNames: new Set(['admin tool.exe']), succeeded: true }
+    },
+    resolveRunningConfiguredPaths: async () => new Set([APP_PATHS.customapp1]),
+    killProfileApps: async () => {
+      if (phase === 'kill') {
+        reached()
+        await gate
+      }
+      return { success: true, closedPaths: [APP_PATHS.customapp1], failures: [] }
+    },
+    launchProfileApps: async () => ({ success: true, launchedCount: 1 })
+  })
+
+  const ORIGINAL = profileSet('orig', {
+    orig: ['customapp1'],
+    other: ['customapp1'],
+    target: ['simhub']
+  })
+
+  // Wrapped, because an async function that returned the pending switch itself
+  // would make its caller wait for the switch to finish.
+  async function startSwitch(): Promise<{
+    switching: Promise<{ success: boolean; switchClaim?: string }>
+  }> {
+    await loadConfigModule(
+      { gamePaths: { ac: 'C:/Tools/AC.exe' }, appPaths: APP_PATHS, profiles: { ac: ORIGINAL } },
+      switchProcesses
+    )
+    const { registerLaunchHandlers } = await import('../../src/main/ipc/launch')
+    registerLaunchHandlers()
+    const plan = (await invoke('get-profile-switch-diff', 'ac', 'orig', 'target')) as {
+      close: { id: string }[]
+    }
+    expect(plan.close).toHaveLength(1)
+    const { __ipcHandlers } = await import('electron')
+    const switching = (__ipcHandlers as Record<string, MockIpcHandler>)['switch-profile-apps'](
+      { sender: { id: 99, once: vi.fn() } },
+      'ac',
+      'orig',
+      'target',
+      plan.close.map((entry) => entry.id)
+    ) as Promise<{ success: boolean; switchClaim?: string }>
+    await Promise.race([
+      reachedGate,
+      switching.then((reply) => {
+        throw new Error(`The switch ended before the gate: ${JSON.stringify(reply)}`)
+      })
+    ])
+    return { switching }
+  }
+
+  const createdAndActive = () => {
+    const fresh = { ...structuredClone(ORIGINAL.profiles[0]), id: 'fresh', name: 'New Profile' }
+    return { ...ORIGINAL, activeProfileId: 'fresh', profiles: [...ORIGINAL.profiles, fresh] }
+  }
+
+  test.each([
+    ['a profile created and made active while the switch reads the process list', 'scan'],
+    ['a profile created and made active while the switch closes apps', 'kill'],
+    ['a commit with no token while the switch closes apps', 'kill']
+  ] as const)('refuses %s', async (label, at) => {
+    armGate(at)
+    const { switching } = await startSwitch()
+
+    const write = label.startsWith('a commit')
+      ? await invoke('set-active-profile', 'ac', 'other')
+      : await saveProfile('ac', createdAndActive())
+    const chosen = storedActiveProfileId('ac')
+    resume()
+    const reply = await switching
+    const committed = await invoke('set-active-profile', 'ac', 'target', reply.switchClaim)
+
+    expect(write).toMatchObject({ success: false })
+    expect(chosen).toBe('orig')
+    expect(reply).toMatchObject({ success: true, switchClaim: expect.any(String) })
+    expect(committed).toMatchObject({ success: true })
+    expect(storedActiveProfileId('ac')).toBe('target')
+  })
+
+  // Control: an ordinary launch is not a switch, and a copy made active
+  // during it goes through as before.
+  test('control: a profile created and made active during an ordinary launch is saved', async () => {
+    await loadConfigModule({
+      appPaths: APP_PATHS,
+      profiles: { ac: profileSet('orig', { orig: ['customapp1'], target: ['simhub'] }) }
+    })
+    const launch = state.registerActiveLaunch('ac')
+
+    const saved = await saveProfile(
+      'ac',
+      profileSet('fresh', { orig: ['customapp1'], target: ['simhub'], fresh: ['customapp1'] })
+    )
+    state.unregisterActiveLaunch('ac', launch)
+
+    expect(saved).toMatchObject({ success: true })
     expect(storedActiveProfileId('ac')).toBe('fresh')
   })
 })
