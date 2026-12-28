@@ -83,6 +83,10 @@ afterEach(() => {
   container.remove()
   vi.clearAllTimers()
   vi.useRealTimers()
+  // Drop the overrides setVisibility leaves on the instance, so the prototype's
+  // getters answer again.
+  delete (document as unknown as Record<string, unknown>).visibilityState
+  delete (document as unknown as Record<string, unknown>).hidden
 })
 
 // Toasts are portaled to document.body, not into the provider's container.
@@ -110,6 +114,12 @@ function unhover(element: Element): void {
   act(() => {
     element.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
   })
+}
+
+// Both properties, so the test does not depend on which one Notify reads.
+function setVisibility(state: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' })
 }
 
 describe('a toast stays up long enough to read (#1163)', () => {
@@ -173,6 +183,53 @@ describe('a toast stays up long enough to read (#1163)', () => {
     expect(toastCard()).toBe(card)
 
     at(13300)
+    expect(toastCard()).toBeNull()
+  })
+
+  // Switching to the game with Alt+Tab or the Windows key moves no pointer, so
+  // no mouseleave arrives. A hold that only a leave ends would keep the toast
+  // for the whole session, which is the pause on blur this PR does not want
+  // (Codex on #1188).
+  test('a held toast lets go when the window loses focus', () => {
+    act(() => api!.notify('Switched to VR', 'success'))
+    const card = toastCard()!
+
+    at(1000)
+    hover(card)
+    at(5000)
+    expect(toastCard()).toBe(card)
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+
+    // The 2 s it had left when the pointer arrived, counted from the blur.
+    at(6900)
+    expect(toastCard()).toBe(card)
+
+    at(7300)
+    expect(toastCard()).toBeNull()
+    expect(animations[0].play).toHaveBeenCalled()
+  })
+
+  test('a held toast lets go when the window is hidden', () => {
+    act(() => api!.notify('Switched to VR', 'success'))
+    const card = toastCard()!
+
+    at(1000)
+    hover(card)
+    at(5000)
+    expect(toastCard()).toBe(card)
+
+    setVisibility('hidden')
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    at(6900)
+    expect(toastCard()).toBe(card)
+
+    at(7300)
     expect(toastCard()).toBeNull()
   })
 })
