@@ -140,8 +140,11 @@ function ToastCard({
       expired = true
       onDismiss(toast.id)
     }
+    // performance.now(), not Date.now(): the wall clock can move while a toast
+    // is up (a time sync, the user setting the clock), and that is not time the
+    // toast was on screen (CodeRabbit on #1188).
     const start = () => {
-      startedAt = Date.now()
+      startedAt = performance.now()
       timer = window.setTimeout(expire, Math.max(remaining, 0))
     }
     // `hold` adds the blur and visibility listeners and every release removes
@@ -160,7 +163,7 @@ function ToastCard({
       if (timer === undefined) return
       window.clearTimeout(timer)
       timer = undefined
-      remaining -= Date.now() - startedAt
+      remaining -= performance.now() - startedAt
       progressAnimationRef.current?.pause()
       window.addEventListener('blur', release)
       document.addEventListener('visibilitychange', releaseIfHidden)
