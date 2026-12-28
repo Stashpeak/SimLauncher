@@ -447,12 +447,11 @@ async function tryStartWaitingApps(gameKey: string): Promise<void> {
   try {
     await startWaitingApps(gameKey, watcher)
   } catch (err) {
+    // A throw before the launch leaves the game queued for the next scan; the
+    // launch's own `finally` has already moved it on from `starting`.
     const detail = err instanceof Error ? err.message : String(err)
     console.error(`Starting the apps that wait for ${gameKey} failed:`, err)
     writeAppErrorLog('gameWatcher', `[${gameKey}] Starting the waiting apps failed: ${detail}`)
-    if (watchers.get(gameKey) === watcher && watcher.phase === 'starting') {
-      setPhase(gameKey, watcher, 'inSession')
-    }
   } finally {
     startInFlight = null
   }
