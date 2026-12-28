@@ -16,11 +16,15 @@ export type LaunchOrigin = 'user' | 'watcher'
 
 /**
  * How a game's watcher was armed: by a Launch click, or by the opt-in
- * "started outside SimLauncher" setting. Unused until #987's watcher PR.
+ * "started outside SimLauncher" setting, which nothing arms yet (#987).
  */
 export type WatcherOrigin = 'launch' | 'outside'
 
-/** Where a game's watcher stands. Unused until #987's watcher PR. */
+/**
+ * Where a game's watcher stands (#987): waiting for the game's own process,
+ * queued for main's launch lock once it appeared, starting the apps that wait
+ * for it, or in the session those apps were started for.
+ */
 export type WatcherPhase = 'waiting' | 'queued' | 'starting' | 'inSession'
 
 export interface WatcherState {
@@ -65,6 +69,6 @@ export interface MainLaunchState {
    * claim stays in main, and the row has its own from the switch's reply.
    */
   switchingGameKeys: string[]
-  /** Per-game watcher state; always empty until #987's watcher PR. */
+  /** Per-game watcher state, for the games whose watcher is armed (#987). */
   watchers: Record<string, WatcherState>
 }

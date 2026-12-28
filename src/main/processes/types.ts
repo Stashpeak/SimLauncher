@@ -127,6 +127,11 @@ export interface LaunchResult {
    * `launchProfileApps`, and mirrored by the renderer's launch lock (#875).
    */
   settleRemainingMs?: number
+  /**
+   * Launch armed the game watcher: the profile's apps that wait for the game
+   * start once its own process appears (#987). Set by `launch-profile` only.
+   */
+  waiting?: boolean
 }
 
 export interface KillResult {

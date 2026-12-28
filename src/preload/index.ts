@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { ProgressInfo, UpdateInfo } from 'electron-updater'
 import type {
   ElectronAPI,
+  GameWatcherLaunchResult,
   MainLaunchState,
   ProcessNameMismatchWarningPayload,
   RunningAppsChangedPayload,
@@ -102,6 +103,11 @@ const electronAPI: ElectronAPI = {
     const handler = (_: unknown, state: MainLaunchState) => cb(state)
     ipcRenderer.on('launch-state-changed', handler)
     return () => ipcRenderer.removeListener('launch-state-changed', handler)
+  },
+  onGameWatcherLaunchResult: (cb: (payload: GameWatcherLaunchResult) => void) => {
+    const handler = (_: unknown, payload: GameWatcherLaunchResult) => cb(payload)
+    ipcRenderer.on('game-watcher-launch-result', handler)
+    return () => ipcRenderer.removeListener('game-watcher-launch-result', handler)
   },
 
   // updater

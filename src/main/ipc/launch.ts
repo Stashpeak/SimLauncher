@@ -1,7 +1,7 @@
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 
+import { getRelaunchEntries, launchActiveProfile } from '../launchPhases'
 import {
-  buildActiveProfileLaunchEntries,
   getNamedProfileLeavingKeys,
   getProfileLaunchEntryId,
   hasStoredNamedProfile
@@ -159,13 +159,8 @@ export function registerLaunchHandlers(): void {
       return validationError
     }
 
-    const profileApps = buildActiveProfileLaunchEntries(gameKey)
-
-    if (profileApps.length === 0) {
-      return { success: false, error: 'No executable paths configured for this profile.' }
-    }
-
-    return launchProfileApps(event.sender, gameKey, profileApps)
+    // In two phases when the profile has apps that wait for the game (#987).
+    return launchActiveProfile(event.sender, gameKey)
   })
 
   // relaunch-missing-profile: re-launches only the subset of profile apps that
@@ -178,7 +173,7 @@ export function registerLaunchHandlers(): void {
       return validationError
     }
 
-    const allEntries = buildActiveProfileLaunchEntries(gameKey)
+    const allEntries = getRelaunchEntries(gameKey)
 
     if (allEntries.length === 0) {
       return { success: false, error: 'No executable paths configured for this profile.' }

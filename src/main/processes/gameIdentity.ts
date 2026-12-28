@@ -1,4 +1,9 @@
-import { getActiveStoredProfile, getStoredProfiles, type StoredProfile } from '../profiles'
+import {
+  getActiveProfileForGame,
+  getActiveStoredProfile,
+  getStoredProfiles,
+  type StoredProfile
+} from '../profiles'
 import { getStoredStringRecord } from '../store'
 import {
   getExeName,
@@ -68,6 +73,117 @@ export function createSecondaryMatcher(entries: unknown): (processPath: string) 
     }
     return bareNames.has(exeName) || pathKeys.has(normalizePathForComparison(processPath))
   }
+}
+
+/**
+ * Whether any process name this game would watch is also watched by a DIFFERENT
+ * game key.
+ *
+ * Compares whole watched sets, not this game's set against the others' primary
+ * exes. Secondaries are matched by name exactly like primaries, so two profiles
+ * naming the same secondary collide in the same way and with the same
+ * consequence: one process marks both games as seen, and its exit closes the
+ * companions of a profile the user never played (Codex on #826).
+ *
+ * Contested by ANY configured game, armed or not. The other profile does not
+ * have to arm for its process to be the one we mistake for ours.
+ *
+ * Auto-close refuses to arm on it, and so does the game watcher (#987): one
+ * process would start the waiting apps of two profiles at once.
+ */
+export function hasContestedExeName(gameKey: string): boolean {
+  const watched = getArmedGameExeNames(gameKey)
+  const otherGameKeys = new Set([
+    ...Object.keys(getStoredProfiles()),
+    ...Object.keys(getStoredStringRecord('gamePaths'))
+  ])
+  otherGameKeys.delete(gameKey)
+
+  return [...otherGameKeys].some((otherGameKey) =>
+    [...getArmedGameExeNames(otherGameKey)].some((exeName) => watched.has(exeName))
+  )
+}
+
+// `isTrackableSecondaryExe`, not `isValidExePath`: a secondary configured by
+// image name off Task Manager is never a file on disk, and this is the list the
+// phantom-exit warning tells the user to put one in (#929). Only the NAME is
+// used below, so a bare entry is the natural case rather than a special one.
+function getSecondaryGamePaths(profile: StoredProfile | undefined): string[] {
+  return Array.isArray(profile?.trackedProcessPaths)
+    ? profile.trackedProcessPaths.filter((candidate): candidate is string =>
+        isTrackableSecondaryExe(candidate)
+      )
+    : []
+}
+
+/**
+ * Every process whose presence means this game's session is still going: the
+ * configured game exe plus any "Secondary executables to watch". Auto-close's
+ * watched set, and what the game watcher calls the launcher's session.
+ *
+ * Deliberately NOT `getProfileTrackablePaths`, which also folds in the enabled
+ * utilities. Those are the very processes auto-close exists to close, so
+ * waiting for them to stop would mean waiting for the thing this is supposed
+ * to cause.
+ *
+ * The trade-off in reusing that user-facing list: it is worded as secondary
+ * executables generally, so a user who files a COMPANION under it turns
+ * auto-close for that profile into a no-op, because that companion is still
+ * running at the moment we ask. That fails safe (nothing is closed) and it is
+ * the price of making the launcher-stub repair path actually work.
+ */
+export function getArmedGameExeNames(gameKey: string): Set<string> {
+  const gamePath = getStoredStringRecord('gamePaths')[gameKey]
+  // The game path is held to existence; the secondaries were already judged by
+  // their own rule above, and re-filtering them here by existence would drop a
+  // bare name again on the way out.
+  const paths = [
+    ...[gamePath].filter(isValidExePath),
+    ...getSecondaryGamePaths(getActiveProfileForGame(gameKey))
+  ]
+  return new Set(paths.map(getExeName))
+}
+
+/**
+ * The game's own processes (#987): the processes whose start means the user is
+ * driving, which the game watcher waits for before it starts the apps that
+ * wait for the game. Lower-cased exe names.
+ *
+ * "Secondary executables to watch" when the profile lists any, otherwise the
+ * game path's exe. With Content Manager as the game path and `acs.exe` as a
+ * secondary that is `acs.exe`; with `acs.exe` as the game path and no
+ * secondaries it is `acs.exe` too, and there is no launcher.
+ *
+ * Matched by exe name only, path entries included, the way
+ * `createSecondaryMatcher` reads a bare name: the process list the watcher
+ * reads carries names and PIDs, not paths. Whether `acs.exe`'s path can be
+ * read without elevation is #857's question; if it can, path entries could be
+ * held to their path here, as the kill path does.
+ */
+export function getGameOwnProcessNames(
+  gameKey: string,
+  profile: StoredProfile | undefined
+): Set<string> {
+  const secondaries = getSecondaryGamePaths(profile)
+  if (secondaries.length > 0) {
+    return new Set(secondaries.map(getExeName))
+  }
+  const gamePath = getStoredStringRecord('gamePaths')[gameKey]
+  return new Set(isValidExePath(gamePath) ? [getExeName(gamePath)] : [])
+}
+
+/**
+ * The launcher (#987): the game path's exe when it is not one of the game's own
+ * processes, such as Content Manager in front of `acs.exe`. Undefined when the
+ * game path is the game itself, or not a valid exe.
+ */
+export function getLauncherExeName(
+  gameKey: string,
+  ownNames: ReadonlySet<string>
+): string | undefined {
+  const gamePath = getStoredStringRecord('gamePaths')[gameKey]
+  const exeName = isValidExePath(gamePath) ? getExeName(gamePath) : ''
+  return exeName && !ownNames.has(exeName) ? exeName : undefined
 }
 
 /**

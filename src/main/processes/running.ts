@@ -33,6 +33,7 @@ import {
   runningProcesses,
   unclosedProcesses
 } from './state'
+import { hasArmedGameWatchers } from './launchState'
 import { isTrackedPathRunning, resolveTrackedPathStates } from './pathResolution'
 import {
   getProfileSwitchTargets,
@@ -883,6 +884,10 @@ setProfileSwitchAbandonedHandler(() => {
  * published count) — and SLOW only when the window is hidden AND nothing is
  * running (the idle-in-tray case #672 targets). The poll never stops, so a
  * first external launch is still adopted within one slow tick, then held FAST.
+ *
+ * An armed game watcher holds it FAST too (#987): the watcher sees a race start
+ * only through these scans, so on the slow cadence the waiting apps would start
+ * up to twelve seconds into the race. One native snapshot per tick since #975.
  */
 function computeRunningAppsScanDelayMs(): number {
   // lastRunningAppsActivityAt === 0 means "no activity yet this session"; guard
@@ -900,7 +905,8 @@ function computeRunningAppsScanDelayMs(): number {
     withinPostActivityWindow ||
     runningAppsWindowVisible ||
     hasTrackedProcesses ||
-    lastPublishedRunningAppsCount > 0
+    lastPublishedRunningAppsCount > 0 ||
+    hasArmedGameWatchers()
   ) {
     return FAST_RUNNING_APPS_SCAN_INTERVAL_MS
   }

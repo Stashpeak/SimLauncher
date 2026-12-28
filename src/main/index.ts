@@ -6,11 +6,17 @@ import { installDebugStateHook } from './debugState'
 import { installMainProcessErrorLogging, writeMainErrorLog } from './errorLog'
 import { registerHandlers } from './ipc'
 import { migrateProfilesToNamedSets } from './migrator'
-import { initAutoClose } from './processes'
+import { initAutoClose, initGameWatcher } from './processes'
 import { registerContentSecurityPolicy } from './security'
 import { store } from './store'
 import { configureTray, createTray } from './tray'
-import { createWindow, getAppIconPath, showMainWindow } from './window'
+import {
+  createWindow,
+  getAppIconPath,
+  getMainWindow,
+  sendToRenderer,
+  showMainWindow
+} from './window'
 
 // Register crash logging first, before any other main-process work, so an early
 // failure (lock acquisition, store build, boot) still leaves a diagnostic trail.
@@ -58,6 +64,13 @@ if (!gotTheLock) {
       // it cannot observe anything before the migration above has settled the
       // profile shape it reads.
       initAutoClose()
+      // The same scan observer seam, for the same reason (#987). The window is
+      // looked up when a race starts, not now: it does not exist yet, and it
+      // can be recreated.
+      initGameWatcher({
+        getSender: () => getMainWindow()?.webContents ?? null,
+        send: (channel, payload) => sendToRenderer(channel, payload)
+      })
       // Only with `--inspect`; a normal start publishes nothing (#867).
       installDebugStateHook()
       configureTray({

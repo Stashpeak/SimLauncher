@@ -1,16 +1,12 @@
 import { performance } from 'perf_hooks'
 
 import { writeAppErrorLog } from '../errorLog'
-import {
-  getActiveProfileForGame,
-  getStoredProfiles,
-  isProcessTrackingEnabled,
-  type StoredProfile
-} from '../profiles'
+import { getActiveProfileForGame, getStoredProfiles, isProcessTrackingEnabled } from '../profiles'
 import { getStoredStringRecord } from '../store'
-import { getExeName, isTrackableSecondaryExe, isValidExePath } from '../utils'
+import { isValidExePath } from '../utils'
 import { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } from '../../shared/domain/autoCloseTiming'
 
+import { getArmedGameExeNames, hasContestedExeName } from './gameIdentity'
 import { getProfileCompanionTargets, killLaunchedApps, type CompanionTarget } from './kill'
 import { registerProcessScanObserver, type ProcessScanObserver } from './running'
 import {
@@ -83,71 +79,6 @@ function isAutoCloseArmed(gameKey: string): boolean {
   }
 
   return true
-}
-
-/**
- * Whether any process name this game would watch is also watched by a DIFFERENT
- * game key.
- *
- * Compares whole watched sets, not this game's set against the others' primary
- * exes. Secondaries are matched by name exactly like primaries, so two profiles
- * naming the same secondary collide in the same way and with the same
- * consequence: one process marks both games as seen, and its exit closes the
- * companions of a profile the user never played (Codex on #826).
- *
- * Contested by ANY configured game, armed or not. The other profile does not
- * have to arm for its process to be the one we mistake for ours.
- */
-function hasContestedExeName(gameKey: string): boolean {
-  const watched = getArmedGameExeNames(gameKey)
-  const otherGameKeys = new Set([
-    ...Object.keys(getStoredProfiles()),
-    ...Object.keys(getStoredStringRecord('gamePaths'))
-  ])
-  otherGameKeys.delete(gameKey)
-
-  return [...otherGameKeys].some((otherGameKey) =>
-    [...getArmedGameExeNames(otherGameKey)].some((exeName) => watched.has(exeName))
-  )
-}
-
-// `isTrackableSecondaryExe`, not `isValidExePath`: a secondary configured by
-// image name off Task Manager is never a file on disk, and this is the list the
-// phantom-exit warning tells the user to put one in (#929). Only the NAME is
-// used below, so a bare entry is the natural case rather than a special one.
-function getSecondaryGamePaths(profile: StoredProfile | undefined): string[] {
-  return Array.isArray(profile?.trackedProcessPaths)
-    ? profile.trackedProcessPaths.filter((candidate): candidate is string =>
-        isTrackableSecondaryExe(candidate)
-      )
-    : []
-}
-
-/**
- * Every process whose presence means this game's session is still going: the
- * configured game exe plus any "Secondary executables to watch".
- *
- * Deliberately NOT `getProfileTrackablePaths`, which also folds in the enabled
- * utilities. Those are the very processes auto-close exists to close, so
- * waiting for them to stop would mean waiting for the thing this is supposed
- * to cause.
- *
- * The trade-off in reusing that user-facing list: it is worded as secondary
- * executables generally, so a user who files a COMPANION under it turns
- * auto-close for that profile into a no-op, because that companion is still
- * running at the moment we ask. That fails safe (nothing is closed) and it is
- * the price of making the launcher-stub repair path actually work.
- */
-function getArmedGameExeNames(gameKey: string): Set<string> {
-  const gamePath = getStoredStringRecord('gamePaths')[gameKey]
-  // The game path is held to existence; the secondaries were already judged by
-  // their own rule above, and re-filtering them here by existence would drop a
-  // bare name again on the way out.
-  const paths = [
-    ...[gamePath].filter(isValidExePath),
-    ...getSecondaryGamePaths(getActiveProfileForGame(gameKey))
-  ]
-  return new Set(paths.map(getExeName))
 }
 
 /**
