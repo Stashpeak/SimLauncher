@@ -192,3 +192,29 @@ test('shows an armed auto-close with its deadline, without firing or cancelling 
   // Still pending after the read.
   expect(buildDebugState().autoClose[0].pendingClose).toBeDefined()
 })
+
+test('shows an armed game watcher without changing it, and why the last one ended (#987)', async () => {
+  // The instance debugState.ts reads: this file never resets its modules.
+  const { armLaunchWatcher, disarmGameWatcher, isGameWatcherArmed } =
+    await import('../../src/main/processes/gameWatcher')
+  expect(armLaunchWatcher('lmu', [])).toEqual({ armed: true })
+  try {
+    expect(buildDebugState().gameWatchers.armed).toEqual([
+      expect.objectContaining({
+        gameKey: 'lmu',
+        origin: 'launch',
+        phase: 'waiting',
+        ownNames: ['lemansultimate.exe'],
+        launcherName: undefined,
+        closeAppsSinceArmed: false
+      })
+    ])
+    expect(isGameWatcherArmed('lmu')).toBe(true)
+  } finally {
+    disarmGameWatcher('lmu', 'test over')
+  }
+  expect(buildDebugState().gameWatchers).toMatchObject({
+    armed: [],
+    lastDisarmReasons: { lmu: 'test over' }
+  })
+})

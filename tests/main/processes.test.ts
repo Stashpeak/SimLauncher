@@ -3087,6 +3087,25 @@ test('an ordinary Close Apps with no pending handoff says nothing about a prompt
   expect(result.strandedConsentPrompts).toBeUndefined()
 })
 
+// The game watcher follows Close Apps through this signal: a wait Launch armed
+// ends, and a race does not start again what was just closed (#987).
+test('Close Apps tells the game watcher, by game, and the tray for every game (#987)', async () => {
+  const { killLaunchedApps } = await loadProcessModules()
+  const signal = await import('../../src/main/processes/closeAppsSignal')
+  const heard: (string | undefined)[] = []
+  const stopListening = signal.onCloseAppsRequested((gameKey) => heard.push(gameKey))
+  try {
+    await killLaunchedApps('ac')
+    await killLaunchedApps()
+
+    expect(heard).toEqual(['ac', undefined])
+    expect(signal.getCloseAppsEpoch('ac')).toBe(2)
+    expect(signal.getCloseAppsEpoch('acc')).toBe(1)
+  } finally {
+    stopListening()
+  }
+})
+
 // ---------------------------------------------------------------------------
 // #659 graceful close. Every test here drives killLaunchedApps, the path both
 // explicit Close Apps affordances (tray item and row button) go through.
