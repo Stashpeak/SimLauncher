@@ -232,6 +232,35 @@ describe('a toast stays up long enough to read (#1163)', () => {
     at(7300)
     expect(toastCard()).toBeNull()
   })
+
+  // What a held toast has left is measured on the monotonic clock. A wall clock
+  // that moves while the toast is up (a time sync, the user setting the clock)
+  // is not time the toast was on screen (CodeRabbit on #1188). Counted on
+  // Date.now(), a jump forward is spent at once and the toast vanishes when the
+  // pointer leaves; a jump back keeps it another minute. vi.setSystemTime moves
+  // Date only, and the faked performance.now() keeps counting from where it was.
+  test.each([
+    { direction: 'forward', jumpMs: 60000 },
+    { direction: 'back', jumpMs: -60000 }
+  ])('a held toast keeps its own time when the wall clock jumps $direction', ({ jumpMs }) => {
+    act(() => api!.notify('Switched to VR', 'success'))
+    const card = toastCard()!
+
+    at(500)
+    vi.setSystemTime(Date.now() + jumpMs)
+
+    at(1000)
+    hover(card)
+    at(2000)
+    unhover(card)
+
+    // 2 s were left at the hover, whatever the wall clock says.
+    at(3900)
+    expect(toastCard()).toBe(card)
+
+    at(4300)
+    expect(toastCard()).toBeNull()
+  })
 })
 
 // The rule itself, moved here from profileSwitchMessages.test.ts when it moved
