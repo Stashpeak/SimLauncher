@@ -35,6 +35,9 @@ const isGameWatcherInSession = vi.fn(() => false)
 const invalidateProcessNameCache = vi.fn()
 const getActiveProfileForGame = vi.fn()
 const hasGameRunningUtilities = vi.fn(() => false)
+// Close Apps' epoch as the launch flow reads it. A test models a Close Apps
+// click by bumping it; the real signal is pinned in processes.test.ts.
+let closeAppsEpoch = 0
 
 const GAME_ENTRY = { key: 'iracing', path: 'C:/Games/iRacingUI.exe' }
 const SIMHUB_ENTRY = { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
@@ -82,7 +85,6 @@ async function loadLaunchHandlers() {
 
   const stateModule = await import('../../src/main/processes/state')
   const switchClaimModule = await import('../../src/main/processes/switchClaim')
-  const closeAppsSignalModule = await import('../../src/main/processes/closeAppsSignal')
   registerActiveLaunch.mockImplementation(stateModule.registerActiveLaunch)
   unregisterActiveLaunch.mockImplementation(stateModule.unregisterActiveLaunch)
 
@@ -136,8 +138,7 @@ async function loadLaunchHandlers() {
     armLaunchWatcher,
     isGameWatcherInSession,
     invalidateProcessNameCache,
-    // Real, so a test can model Close Apps landing inside the launch (#987).
-    getCloseAppsEpoch: closeAppsSignalModule.getCloseAppsEpoch
+    getCloseAppsEpoch: () => closeAppsEpoch
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -217,6 +218,7 @@ beforeEach(() => {
   collidingPaths.clear()
   missingExeNames.clear()
   for (const key of Object.keys(appNames)) delete appNames[key]
+  closeAppsEpoch = 0
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
@@ -2168,10 +2170,10 @@ describe('Launch with apps that wait for the game (#987)', () => {
   test('Close Apps during the baseline read leaves nothing waiting', async () => {
     const handlers = await loadLaunchHandlers()
     const { abortActiveLaunches } = await import('../../src/main/processes/state')
-    const { notifyCloseAppsRequested } = await import('../../src/main/processes/closeAppsSignal')
     withWaitingApps([])
+    // What killLaunchedApps does first: tell the signal, then abort the launch.
     readRunningProcessNames.mockImplementation(async () => {
-      notifyCloseAppsRequested('iracing')
+      closeAppsEpoch += 1
       abortActiveLaunches('iracing')
       return BASELINE_READ
     })
