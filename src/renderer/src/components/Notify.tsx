@@ -125,7 +125,9 @@ function ToastCard({
   // Hovering holds the toast: the timer stops and the progress bar with it, and
   // leaving starts it again with the time that was left, not the full time. A
   // window losing focus does not hold it, so a toast still goes away on its own
-  // while the user is in the game.
+  // while the user is in the game. That includes a toast held when the window
+  // goes: Alt+Tab or the Windows key move no pointer, so no mouseleave comes,
+  // and a blur or the page turning hidden ends the hold instead (Codex on #1188).
   useEffect(() => {
     let remaining = toast.duration
     let startedAt = 0
@@ -142,22 +144,34 @@ function ToastCard({
       startedAt = Date.now()
       timer = window.setTimeout(expire, Math.max(remaining, 0))
     }
-    holdRef.current = {
-      hold: () => {
-        if (timer === undefined) return
-        window.clearTimeout(timer)
-        timer = undefined
-        remaining -= Date.now() - startedAt
-        progressAnimationRef.current?.pause()
-      },
-      release: () => {
-        if (timer !== undefined || expired) return
-        start()
-        progressAnimationRef.current?.play()
-      }
+    // `hold` adds the blur and visibility listeners and every release removes
+    // them, so only a held toast listens to the window.
+    const release = () => {
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', releaseIfHidden)
+      if (timer !== undefined || expired) return
+      start()
+      progressAnimationRef.current?.play()
     }
+    const releaseIfHidden = () => {
+      if (document.visibilityState === 'hidden') release()
+    }
+    const hold = () => {
+      if (timer === undefined) return
+      window.clearTimeout(timer)
+      timer = undefined
+      remaining -= Date.now() - startedAt
+      progressAnimationRef.current?.pause()
+      window.addEventListener('blur', release)
+      document.addEventListener('visibilitychange', releaseIfHidden)
+    }
+    holdRef.current = { hold, release }
     start()
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', releaseIfHidden)
+    }
   }, [onDismiss, toast.duration, toast.id])
 
   useEffect(() => {
