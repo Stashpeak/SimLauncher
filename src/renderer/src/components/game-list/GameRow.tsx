@@ -627,8 +627,7 @@ export function GameRow({
       const launchWarning = launchWarnings.length > 0 ? launchWarnings.join(' ') : undefined
       notify(
         launchWarning || result.message || `Launching ${game.name}`,
-        launchWarning ? 'warn' : 'success',
-        launchWarning ? 5000 : undefined
+        launchWarning ? 'warn' : 'success'
       )
     } catch (err) {
       notify('Failed to launch profile', 'error')
@@ -653,7 +652,8 @@ export function GameRow({
         // Nothing closed is a failure. Something closed and something not is a
         // warning: the action did work and left work. Both were amber before,
         // and so was success, so the one signal that told them apart carried
-        // nothing (#889).
+        // nothing (#889). 6 s, a second over the usual: the text names apps
+        // that are still running and now have to be closed by hand (#1163).
         notify(
           [message, strandedNote].filter(Boolean).join(' '),
           result.closedCount > 0 ? 'warn' : 'error',
@@ -723,8 +723,7 @@ export function GameRow({
       const relaunchWarning = relaunchWarnings.length > 0 ? relaunchWarnings.join(' ') : undefined
       notify(
         relaunchWarning || result.message || 'Relaunching missing apps',
-        relaunchWarning ? 'warn' : 'success',
-        relaunchWarning ? 5000 : undefined
+        relaunchWarning ? 'warn' : 'success'
       )
     } catch (err) {
       notify('Failed to relaunch missing apps', 'error')

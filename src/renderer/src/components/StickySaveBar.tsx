@@ -40,11 +40,11 @@ export function StickySaveBar({ onRequestDiscard }: { onRequestDiscard: () => vo
     try {
       const ok = await requestSaveAll()
       if (!ok) {
-        notify('Failed to save changes.', 'error', 4000)
+        notify('Failed to save changes.', 'error')
       }
     } catch (err) {
       console.error('Sticky save handler threw', err)
-      notify('Failed to save changes.', 'error', 4000)
+      notify('Failed to save changes.', 'error')
     } finally {
       // Always reset the local flag — don't rely on isAnyDirty cascading to
       // false. A successful save where another scope is still dirty (or the

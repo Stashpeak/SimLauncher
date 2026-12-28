@@ -38,6 +38,7 @@ vi.mock('../../src/renderer/src/lib/electron', () => ({
 }))
 
 import { NotifyProvider, useNotify } from '../../src/renderer/src/components/Notify'
+import { getToastDuration } from '../../src/renderer/src/lib/toastDuration'
 
 // The launch summary seen in the 1.3.1 smoke, word for word (#1163). Its
 // reading time is 1000 + 205 * 60 = 13300 ms.
@@ -173,5 +174,24 @@ describe('a toast stays up long enough to read (#1163)', () => {
 
     at(13300)
     expect(toastCard()).toBeNull()
+  })
+})
+
+// The rule itself, moved here from profileSwitchMessages.test.ts when it moved
+// out of the switch's messages and under every toast.
+describe('getToastDuration', () => {
+  test('the usual time for a short toast, longer for a long one, never forever', () => {
+    expect(getToastDuration('Switched to VR', 'success')).toBe(3000)
+    expect(getToastDuration('Switched to VR', 'warn')).toBe(5000)
+    expect(getToastDuration('Failed to launch profile', 'error')).toBe(5000)
+    expect(getToastDuration('x'.repeat(100), 'success')).toBe(7000)
+    expect(getToastDuration('x'.repeat(1000), 'error')).toBe(15000)
+  })
+
+  test('an explicit time replaces the usual one, and the reading time still wins', () => {
+    expect(getToastDuration('Config exported', 'success', 2500)).toBe(2500)
+    expect(getToastDuration('Settings reset', 'warn', 8000)).toBe(8000)
+    expect(getToastDuration(SMOKE_WARNING, 'warn', 5000)).toBe(13300)
+    expect(getToastDuration('x'.repeat(1000), 'warn', 20000)).toBe(15000)
   })
 })

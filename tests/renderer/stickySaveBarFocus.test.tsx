@@ -113,7 +113,7 @@ describe('StickySaveBar keeps focus while a save runs (#957)', () => {
     await act(async () => {
       finishSave(false)
     })
-    expect(notifyMock).toHaveBeenCalledWith('Failed to save changes.', 'error', 4000)
+    expect(notifyMock).toHaveBeenCalledWith('Failed to save changes.', 'error')
     const again = barButton('Save Changes')
     expect(document.activeElement).toBe(again)
     expect(again.hasAttribute('aria-disabled')).toBe(false)
