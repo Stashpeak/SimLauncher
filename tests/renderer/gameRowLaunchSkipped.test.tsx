@@ -160,8 +160,7 @@ describe('GameRow launch skipped-entry warning (#639)', () => {
 
     expect(notifyMock).toHaveBeenCalledWith(
       'Assetto Corsa was skipped: its path no longer exists.',
-      'warn',
-      5000
+      'warn'
     )
   })
 
@@ -177,8 +176,7 @@ describe('GameRow launch skipped-entry warning (#639)', () => {
 
     expect(notifyMock).toHaveBeenCalledWith(
       'SimHub was skipped: its path no longer exists.',
-      'warn',
-      5000
+      'warn'
     )
   })
 
@@ -192,11 +190,7 @@ describe('GameRow launch skipped-entry warning (#639)', () => {
     await renderRow()
     await clickPlayButton()
 
-    expect(notifyMock).toHaveBeenCalledWith(
-      'All profile applications launched.',
-      'success',
-      undefined
-    )
+    expect(notifyMock).toHaveBeenCalledWith('All profile applications launched.', 'success')
   })
 
   // The skipped warning must not swallow the launch summary — "skipped 1
@@ -215,8 +209,7 @@ describe('GameRow launch skipped-entry warning (#639)', () => {
 
     expect(notifyMock).toHaveBeenCalledWith(
       'SimHub was skipped: its path no longer exists. Started 1 app; skipped 1 already running.',
-      'warn',
-      5000
+      'warn'
     )
   })
 

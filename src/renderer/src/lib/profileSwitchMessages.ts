@@ -2,6 +2,7 @@ import { formatStrandedConsentPrompts } from '../../../shared/strandedConsentPro
 import type { getProfileSwitchDiff, switchProfileApps } from './electron'
 import { formatKillFailures } from './killFailures'
 import { formatSkippedLaunchEntries } from './skippedLaunchEntries'
+import { getToastDuration, type ToastType } from './toastDuration'
 
 /**
  * The words a profile switch uses, in its confirmation and in its toast (#879).
@@ -11,7 +12,6 @@ import { formatSkippedLaunchEntries } from './skippedLaunchEntries'
 
 export type ProfileSwitchPreview = Awaited<ReturnType<typeof getProfileSwitchDiff>>
 export type ProfileSwitchReply = Awaited<ReturnType<typeof switchProfileApps>>
-type ToastType = 'success' | 'warn' | 'error'
 
 /**
  * "A", "A and B", "A, B and C". Every name, never "and N more": until #852 a
@@ -81,16 +81,6 @@ export function describeSwitchConfirmation(
     sentences.push(`${gameName} keeps running.`)
   }
   return sentences.join(' ')
-}
-
-/**
- * How long a toast stays up: the type's usual time, or longer when the text
- * takes longer to read (#879, decision 4). About 17 characters a second, a slow
- * reading pace, plus a second to notice it, capped so a toast still goes away.
- */
-export function getToastDuration(message: string, type: ToastType): number {
-  const usual = type === 'success' ? 3000 : 5000
-  return Math.min(Math.max(usual, 1000 + message.length * 60), 15000)
 }
 
 export interface SwitchOutcomeInput {

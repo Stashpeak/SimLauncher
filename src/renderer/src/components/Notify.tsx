@@ -17,9 +17,8 @@ import {
   onStrandedConsentPrompts
 } from '../lib/electron'
 import { formatStrandedConsentPrompts } from '../../../shared/strandedConsentPrompts'
+import { getToastDuration, type ToastType } from '../lib/toastDuration'
 import { CheckIcon, WarningTriangleIcon, ErrorIcon } from './icons'
-
-type ToastType = 'success' | 'warn' | 'error'
 
 type Politeness = 'polite' | 'assertive'
 
@@ -31,7 +30,14 @@ interface Toast {
 }
 
 interface NotifyContextValue {
-  /** Show a visual toast AND announce its message to screen readers. */
+  /**
+   * Show a visual toast AND announce its message to screen readers.
+   *
+   * The toast stays up for its type's usual time (3 s success, 5 s otherwise),
+   * or for `durationMs` when given, but never for less than its text takes to
+   * read and never for more than 15 s (`getToastDuration`, #1163). Hovering it
+   * holds it.
+   */
   notify: (message: string, type: ToastType, durationMs?: number) => void
   /**
    * Announce a message to screen readers only (no visual toast) — for state
@@ -112,10 +118,63 @@ function ToastCard({
   onDismiss: (id: number) => void
 }) {
   const progressRef = useRef<HTMLSpanElement | null>(null)
+  const progressAnimationRef = useRef<Animation | null>(null)
+  // Set by the timer effect, called by the hover handlers (#1163).
+  const holdRef = useRef<{ hold: () => void; release: () => void } | null>(null)
 
+  // Hovering holds the toast: the timer stops and the progress bar with it, and
+  // leaving starts it again with the time that was left, not the full time. A
+  // window losing focus does not hold it, so a toast still goes away on its own
+  // while the user is in the game. That includes a toast held when the window
+  // goes: Alt+Tab or the Windows key move no pointer, so no mouseleave comes,
+  // and a blur or the page turning hidden ends the hold instead (Codex on #1188).
   useEffect(() => {
-    const timer = window.setTimeout(() => onDismiss(toast.id), toast.duration)
-    return () => window.clearTimeout(timer)
+    let remaining = toast.duration
+    let startedAt = 0
+    let timer: number | undefined
+    // Once the time is up the toast is leaving, and a later leave must not
+    // start it again.
+    let expired = false
+    const expire = () => {
+      timer = undefined
+      expired = true
+      onDismiss(toast.id)
+    }
+    // performance.now(), not Date.now(): the wall clock can move while a toast
+    // is up (a time sync, the user setting the clock), and that is not time the
+    // toast was on screen (CodeRabbit on #1188).
+    const start = () => {
+      startedAt = performance.now()
+      timer = window.setTimeout(expire, Math.max(remaining, 0))
+    }
+    // `hold` adds the blur and visibility listeners and every release removes
+    // them, so only a held toast listens to the window.
+    const release = () => {
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', releaseIfHidden)
+      if (timer !== undefined || expired) return
+      start()
+      progressAnimationRef.current?.play()
+    }
+    const releaseIfHidden = () => {
+      if (document.visibilityState === 'hidden') release()
+    }
+    const hold = () => {
+      if (timer === undefined) return
+      window.clearTimeout(timer)
+      timer = undefined
+      remaining -= performance.now() - startedAt
+      progressAnimationRef.current?.pause()
+      window.addEventListener('blur', release)
+      document.addEventListener('visibilitychange', releaseIfHidden)
+    }
+    holdRef.current = { hold, release }
+    start()
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', releaseIfHidden)
+    }
   }, [onDismiss, toast.duration, toast.id])
 
   useEffect(() => {
@@ -138,8 +197,12 @@ function ToastCard({
       easing: 'linear',
       fill: 'forwards'
     })
+    progressAnimationRef.current = animation
 
-    return () => animation.cancel()
+    return () => {
+      animation.cancel()
+      progressAnimationRef.current = null
+    }
   }, [toast.duration, toast.id])
 
   return (
@@ -156,6 +219,8 @@ function ToastCard({
       title="Dismiss"
       className={`toast-card glass-surface overflow-hidden relative rounded-[18px] text-left px-[16px] py-[14px] min-w-[280px] max-w-[400px] shadow-[0_8px_30px_#00000050] transition-all duration-250 ease-out ${TOAST_STYLES[toast.type]} ${isDismissing ? 'toast-card-dismissing opacity-0 translate-x-5 scale-95' : 'opacity-100 translate-x-0 scale-100'}`}
       onClick={() => onDismiss(toast.id)}
+      onMouseEnter={() => holdRef.current?.hold()}
+      onMouseLeave={() => holdRef.current?.release()}
     >
       <div className="flex items-start gap-3.5">
         <span aria-hidden="true" className="shrink-0 mt-0.5 opacity-90">
@@ -244,12 +309,12 @@ export function NotifyProvider({ children }: { children: ReactNode }): ReactNode
   }, [])
 
   const notify = useCallback<NotifyContextValue['notify']>(
-    (message, type, durationMs = 3000) => {
+    (message, type, durationMs) => {
       const toast: Toast = {
         id: ++toastId,
         message,
         type,
-        duration: durationMs
+        duration: getToastDuration(message, type, durationMs)
       }
 
       setToasts((current) => [...current, toast])
@@ -262,13 +327,13 @@ export function NotifyProvider({ children }: { children: ReactNode }): ReactNode
 
   useEffect(() => {
     return onAppLaunchError((data: unknown) => {
-      notify(formatLaunchErrorToast(data), 'error', 5000)
+      notify(formatLaunchErrorToast(data), 'error')
     })
   }, [notify])
 
   useEffect(() => {
     return onProcessNameMismatchWarning((data: unknown) => {
-      notify(formatProcessNameMismatchToast(data), 'warn', 5000)
+      notify(formatProcessNameMismatchToast(data), 'warn')
     })
   }, [notify])
 
@@ -285,7 +350,7 @@ export function NotifyProvider({ children }: { children: ReactNode }): ReactNode
     return onStrandedConsentPrompts((count: number) => {
       const message = formatStrandedConsentPrompts(count)
       if (message) {
-        notify(message, 'warn', 5000)
+        notify(message, 'warn')
       }
     })
   }, [notify])
