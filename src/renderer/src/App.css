@@ -1019,6 +1019,27 @@ button:focus-visible,
     border: 1px solid Highlight !important;
   }
 
+  /* That border alone left a selected preset (Theme, UI Scale, Launch delay)
+     differing from its neighbours' 1px ButtonText edge only by hue, and some
+     contrast themes put the two close together (#1164). A pressed option
+     gets the system selection pair instead, the way a selected item reads in
+     any contrast theme. Keyed on aria-pressed as well as the class, never the
+     bare class: that also sits on the custom launch-delay pill, below, and on
+     the profile menu's checked item. */
+  .selected-surface[aria-pressed='true'] {
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  /* The custom launch-delay pill is selected whenever the delay is not a
+     preset. It wraps a live number input, and a Highlight fill would sit
+     behind the typed value and behind its text selection, which the OS paints
+     in Highlight too. So it gets a heavier edge instead: a difference in
+     shape, not only in hue. */
+  .settings-control-pill-input.selected-surface {
+    border: 2px solid Highlight !important;
+  }
+
   /* Floating menu panels. The profile menu's only edge was a box-shadow
      hairline, which this mode strips, so it was an edgeless Canvas block on a
      Canvas page (#960). CanvasText rather than ButtonText: a container, not a
@@ -1033,7 +1054,12 @@ button:focus-visible,
      authored here: CanvasText around every swatch, so a fill close to Canvas
      still has an edge, and Highlight on the selected one, never the accent,
      which would vanish against an accent fill. The custom swatch's ring is its
-     inner layer; its button has no border width, so the rule is inert there. */
+     inner layer; its button has no border width, so the rule is inert there.
+
+     The selected ring is also twice as wide (#1164): the swatch's fill has to
+     stay, so the ring is the only place the selection can show, and a hue
+     difference alone can be slight. A border, not an outline: the 2px focus
+     outline sits just outside the swatch. */
   .accent-swatch {
     forced-color-adjust: none;
   }
@@ -1046,6 +1072,7 @@ button:focus-visible,
   .accent-swatch[aria-pressed='true'],
   .accent-swatch[data-selected='true'] .accent-swatch-ring {
     border-color: Highlight !important;
+    border-width: 4px !important;
   }
 
   /* Toggle switch: outline the track, fill the checked track with Highlight, and
