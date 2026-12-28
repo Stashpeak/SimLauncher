@@ -4,6 +4,7 @@ import { writeAppErrorLog } from '../errorLog'
 import {
   buildActiveProfileLaunchEntries,
   getActiveProfileForGame,
+  hasGameRunningUtilities,
   isProcessTrackingEnabled
 } from '../profiles'
 import { getStoredStringRecord } from '../store'
@@ -15,7 +16,12 @@ import { getGameOwnProcessNames, getLauncherExeName, hasContestedExeName } from 
 import { setWatcherState } from './launchState'
 import { registerProcessScanObserver, type ProcessScanObserver } from './running'
 import { isLaunchLockBusy, launchProfileApps } from './spawn'
-import { processNameMismatchWarnings, registerActiveLaunch, unregisterActiveLaunch } from './state'
+import {
+  processNameMismatchWarnings,
+  registerActiveLaunch,
+  runningProcesses,
+  unregisterActiveLaunch
+} from './state'
 import {
   invalidateProcessNameCache,
   readRunningProcessNames,
@@ -114,6 +120,9 @@ const lastDisarmReasons = new Map<string, string>()
 let host: GameWatcherHost | null = null
 let stopCloseAppsListener: (() => void) | null = null
 let observerRegistered = false
+// Active profile id of each game whose Launch is live with no watcher, as of
+// the last scan. A change between two scans is a profile switch.
+const unwatchedLaunchProfiles = new Map<string, unknown>()
 // One start at a time across games: main's launch lock admits one sequence.
 let startInFlight: string | null = null
 let queueCounter = 0
@@ -315,6 +324,18 @@ function hasStubHandoff(gameKey: string): boolean {
 }
 
 /**
+ * Noted in every phase (Codex on #1189). The first scan after Launch can
+ * already hold the race, and a launcher only seen then would otherwise never
+ * count as seen: its closing during that race would not end the wait.
+ */
+function noteLauncher(watcher: GameWatcher, processNames: ReadonlySet<string>): void {
+  const { launcherName } = watcher.inputs
+  if (launcherName !== undefined && processNames.has(launcherName)) {
+    watcher.launcherSeen = true
+  }
+}
+
+/**
  * A launch-origin wait ends when the launcher closes outside a race, for
  * example Content Manager opened only to change mods. "Closed" needs it seen
  * first, so a launcher that never started does not end a wait it never
@@ -326,16 +347,11 @@ function checkLauncherClosed(
   watcher: GameWatcher,
   processNames: ReadonlySet<string>
 ): void {
-  const launcherName = watcher.inputs.launcherName
-  if (launcherName === undefined) {
-    return
-  }
-  if (processNames.has(launcherName)) {
-    watcher.launcherSeen = true
-    return
-  }
+  const { launcherName } = watcher.inputs
   if (
+    launcherName !== undefined &&
     watcher.launcherSeen &&
+    !processNames.has(launcherName) &&
     ![...watcher.inputs.ownNames].some((exeName) => processNames.has(exeName)) &&
     !hasStubHandoff(gameKey)
   ) {
@@ -351,6 +367,7 @@ function observeWatcher(
   // Its own launch is running. What the race did meanwhile is read once the
   // launch returns.
   if (watcher.phase === 'starting') {
+    noteLauncher(watcher, processNames)
     return
   }
   const resolved = resolveInputs(gameKey)
@@ -361,6 +378,7 @@ function observeWatcher(
   if (resolved.inputs.key !== watcher.inputs.key) {
     rearm(gameKey, watcher, resolved.inputs, processes)
   }
+  noteLauncher(watcher, processNames)
 
   const { ownNames } = watcher.inputs
   const { newPids, livePids } = findNewInstances(processes, ownNames, watcher.baselinePids)
@@ -405,6 +423,47 @@ function observeWatcher(
 }
 
 /**
+ * A switch into a profile with apps that wait for the game, while the game's
+ * Launch is live and nothing watches it, arms the watch that Launch would have
+ * (Codex on #1189): a Launch of a profile without such apps arms none, so
+ * Decision 8's re-arm has nothing to act on. Against this read, so a race
+ * already running does not count, as a stale process at Launch does not.
+ *
+ * "Live" is a launcher SimLauncher started as the game path and that still
+ * runs: `runningProcesses` keeps it until a scan sees it stop. A game started
+ * directly has only the race running now, which does not count, and no
+ * launcher whose closing would end the wait. A game started outside
+ * SimLauncher is PR 7's. Any change of the active profile counts, the
+ * editor's save of another profile as much as the row's switch.
+ */
+function armAfterSwitch({ processes, processNames }: RunningProcessNamesResult): void {
+  const launchedLaunchers = new Map<string, Set<string>>()
+  runningProcesses.forEach(({ gameKey, isGame, path }) => {
+    if (isGame && !watchers.has(gameKey)) {
+      const exeNames = launchedLaunchers.get(gameKey) ?? new Set<string>()
+      launchedLaunchers.set(gameKey, exeNames.add(getExeName(path)))
+    }
+  })
+  Array.from(unwatchedLaunchProfiles.keys())
+    .filter((gameKey) => !launchedLaunchers.has(gameKey))
+    .forEach((gameKey) => unwatchedLaunchProfiles.delete(gameKey))
+  launchedLaunchers.forEach((exeNames, gameKey) => {
+    const profile = getActiveProfileForGame(gameKey)
+    const switched =
+      unwatchedLaunchProfiles.has(gameKey) && unwatchedLaunchProfiles.get(gameKey) !== profile?.id
+    unwatchedLaunchProfiles.set(gameKey, profile?.id)
+    if (!switched || !profile || !hasGameRunningUtilities(profile)) {
+      return
+    }
+    const resolved = resolveInputs(gameKey)
+    const launcherName = resolved.ok ? resolved.inputs.launcherName : undefined
+    if (launcherName && exeNames.has(launcherName) && processNames.has(launcherName)) {
+      armLaunchWatcher(gameKey, processes)
+    }
+  })
+}
+
+/**
  * Observes one raw read of the running-apps poll. Synchronous: it never awaits
  * inside the scan, and a start it decides on runs after it.
  */
@@ -412,9 +471,10 @@ export const observeForWatchers: ProcessScanObserver = (read: RunningProcessName
   // A failed read is no observation (criterion 5). Its list is empty because
   // nothing could be read, not because everything exited, so nothing below may
   // run on it: no race ending, no launcher closing, no new process.
-  if (!read.succeeded || watchers.size === 0) {
+  if (!read.succeeded) {
     return
   }
+  armAfterSwitch(read)
   Array.from(watchers).forEach(([gameKey, watcher]) => observeWatcher(gameKey, watcher, read))
   startNextQueued()
 }
@@ -583,6 +643,7 @@ export function initGameWatcher(nextHost: GameWatcherHost): () => void {
     stopCloseAppsListener?.()
     stopCloseAppsListener = null
     host = null
+    unwatchedLaunchProfiles.clear()
     Array.from(watchers.keys()).forEach((gameKey) => disarmGameWatcher(gameKey, 'stopped'))
   }
 }

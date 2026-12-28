@@ -9,7 +9,7 @@
   "budgets": {
     "src/main/ipc/config.ts": 466,
     "src/main/ipc/launch.ts": 298,
-    "src/main/processes/gameWatcher.ts": 397,
+    "src/main/processes/gameWatcher.ts": 435,
     "src/main/processes/kill.ts": 632,
     "src/main/processes/running.ts": 537,
     "src/main/processes/spawn.ts": 796,
