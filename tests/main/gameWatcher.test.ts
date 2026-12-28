@@ -467,6 +467,27 @@ test('the launcher closing during a race does not end the session', async () => 
   expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
 })
 
+// Codex on #1189: the launcher seen for the first time in the scan that also
+// sees the race used to go unrecorded, so its closing during that race never
+// ended the wait.
+test('a launcher first seen beside the race still ends the wait when it closes during it', async () => {
+  const { watcher } = await load()
+
+  watcher.armLaunchWatcher('ac', [])
+  await scan([CM_PROC, acs(10)])
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+  // Content Manager closes during the race, then the race ends.
+  await scan([acs(10)])
+  expect(watcher.isGameWatcherInSession('ac')).toBe(true)
+  await scan([])
+
+  expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+  expect(watcher.describeGameWatchers().lastDisarmReasons).toEqual({ ac: 'the launcher closed' })
+  // A game started later on its own belongs to no Launch.
+  await scan([acs(11)])
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+})
+
 test('a stub hand-off is not read as the launcher closing', async () => {
   configure({ gamePath: STUB, profile: acProfile({ trackedProcessPaths: ['game.exe'] }) })
   const { watcher, state } = await load()
@@ -589,4 +610,97 @@ test('tracking off refuses to arm, and turning it off while waiting ends the wat
   await scan([CM_PROC, acs(10)])
   expect(watcher.isGameWatcherArmed('ac')).toBe(false)
   expect(launchProfileAppsMock).not.toHaveBeenCalled()
+})
+
+// Codex on #1189: a Launch of a profile without apps that wait for the game arms
+// no watcher, so a switch into one that has them found nothing to re-arm.
+describe('a switch while the Launch is live', () => {
+  const plainProfile = () =>
+    acProfile({ id: 'plain', name: 'Plain', utilities: [{ id: 'customapp1', enabled: true }] })
+  const setActiveProfile = (activeProfileId: string) => {
+    storeData.profiles = { ac: { activeProfileId, profiles: [plainProfile(), acProfile()] } }
+  }
+  // What spawn.ts records for the game path SimLauncher started, until a scan
+  // sees it stop.
+  const launchedGamePath = (state: Awaited<ReturnType<typeof load>>['state'], gamePath = CM) =>
+    state.runningProcesses.set(`ac ${gamePath}`, {
+      process: {} as never,
+      path: gamePath,
+      name: gamePath.split('/').pop() ?? gamePath,
+      gameKey: 'ac',
+      isGame: true
+    })
+
+  test('a switch into a profile with waiting apps arms the watch Launch did not', async () => {
+    setActiveProfile('plain')
+    const { watcher, state } = await load()
+    launchedGamePath(state)
+    await scan([CM_PROC])
+    expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+
+    setActiveProfile('race')
+    // The race running when the switch lands does not count, as a stale
+    // process at Launch does not.
+    await scan([CM_PROC, acs(10)])
+    expect(phaseOf()).toEqual({ origin: 'launch', phase: 'waiting' })
+    expect(launchProfileAppsMock).not.toHaveBeenCalled()
+
+    await scan([CM_PROC])
+    await scan([CM_PROC, acs(11)])
+    expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(launchProfileAppsMock.mock.calls[0][2]).toEqual([
+      { key: 'customapp2', path: CREW_CHIEF }
+    ])
+
+    // It ends with Content Manager, like the wait a Launch arms.
+    await scan([CM_PROC])
+    await scan([])
+    expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+  })
+
+  test('control: a game SimLauncher did not launch gets no watch from a switch (PR 7)', async () => {
+    setActiveProfile('plain')
+    const { watcher } = await load()
+    await scan([CM_PROC])
+
+    setActiveProfile('race')
+    await scan([CM_PROC])
+    await scan([CM_PROC, acs(10)])
+
+    expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+    expect(launchProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('control: a game started directly gets no watch from a switch', async () => {
+    const ACS = 'C:/Games/AC/acs.exe'
+    configure({ gamePath: ACS })
+    setActiveProfile('plain')
+    const { watcher, state } = await load()
+    launchedGamePath(state, ACS)
+    await scan([acs(10)])
+
+    // Its one race is the one running now, which does not count, and with no
+    // launcher nothing would end the wait.
+    setActiveProfile('race')
+    await scan([acs(10)])
+    await scan([])
+    await scan([acs(11)])
+
+    expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+    expect(launchProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('control: Close Apps ending a wait is not undone while the launcher runs', async () => {
+    const { watcher, state, signal } = await load()
+    launchedGamePath(state)
+    watcher.armLaunchWatcher('ac', [CM_PROC])
+    await scan([CM_PROC])
+
+    signal.notifyCloseAppsRequested('ac')
+    await scan([CM_PROC])
+    await scan([CM_PROC, acs(10)])
+
+    expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+    expect(launchProfileAppsMock).not.toHaveBeenCalled()
+  })
 })
