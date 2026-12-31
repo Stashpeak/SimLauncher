@@ -156,9 +156,9 @@ export function getArmedGameExeNames(gameKey: string): Set<string> {
  *
  * Matched by exe name only, path entries included, the way
  * `createSecondaryMatcher` reads a bare name: the process list the watcher
- * reads carries names and PIDs, not paths. Whether `acs.exe`'s path can be
- * read without elevation is #857's question; if it can, path entries could be
- * held to their path here, as the kill path does.
+ * reads carries names and PIDs, not paths. `acs.exe`'s path can be read without
+ * elevation (measured for #857), so path entries could be held to their path
+ * here, as the kill path does, at the cost of a path read per match.
  */
 export function getGameOwnProcessNames(
   gameKey: string,

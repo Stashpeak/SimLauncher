@@ -56,9 +56,9 @@ export const GAME_WATCHER_LAUNCH_RESULT_CHANNEL = 'game-watcher-launch-result'
  * Session 0 runs Windows services, never a game the user plays, so a process
  * there is never an instance of the game.
  *
- * This is one of the two points #857's measurement decides: it assumes
- * `acs.exe` runs in the user's session, as any app started from the desktop
- * does. If it ran in session 0, no race would ever be seen.
+ * Measured for #857: `acs.exe` started by Content Manager runs in the user's
+ * session (1), as any app started from the desktop does. A game in session 0
+ * would never be seen as a race.
  */
 const SERVICES_SESSION_ID = 0
 
