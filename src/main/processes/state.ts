@@ -125,6 +125,14 @@ export interface GameSessionEvidence {
 export const gamesSeenRunning = new Map<string, GameSessionEvidence>()
 
 /**
+ * The same evidence for the game's own process alone (#987): `acs.exe` without
+ * the Content Manager in front of it. Its end closes the apps that wait for the
+ * game, while `gamesSeenRunning` goes on for the launcher's session. Cleared by
+ * the same rule, in `registerActiveLaunch`.
+ */
+export const gameProcessSeenRunning = new Map<string, GameSessionEvidence>()
+
+/**
  * Monotonic count of launches registered per game (#204).
  *
  * "Is a launch active right now" is a point-in-time sample, and a
@@ -156,7 +164,10 @@ export function registerActiveLaunch(gameKey: string, origin?: LaunchOrigin): Ab
   launchGenerations.set(gameKey, getLaunchGeneration(gameKey) + 1)
   // A new launch supersedes the previous session, so its exit evidence must go
   // at the moment the launch is registered, not whenever a scan next lands.
-  if (origin !== 'watcher') gamesSeenRunning.delete(gameKey)
+  if (origin !== 'watcher') {
+    gamesSeenRunning.delete(gameKey)
+    gameProcessSeenRunning.delete(gameKey)
+  }
   // The registry holds one controller at a time (#716), so the origin of the
   // one registered now is the origin until its unregister empties it.
   syncLaunchingGame(origin)
@@ -703,6 +714,9 @@ export function describeProcessState(now = Date.now()) {
     // against the auto-close section, which reports on the same clock.
     gamesSeenRunningSince: Object.fromEntries(
       Array.from(gamesSeenRunning, ([gameKey, evidence]) => [gameKey, evidence.since])
+    ),
+    gameProcessSeenRunningSince: Object.fromEntries(
+      Array.from(gameProcessSeenRunning, ([gameKey, evidence]) => [gameKey, evidence.since])
     ),
     runningProcesses: Array.from(runningProcesses, ([key, entry]) => ({
       key,

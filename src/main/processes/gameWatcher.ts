@@ -11,7 +11,7 @@ import { getStoredStringRecord } from '../store'
 import { getExeName } from '../utils'
 import type { WatcherOrigin, WatcherPhase } from '../../shared/launchState'
 
-import { getCloseAppsEpoch, onCloseAppsRequested } from './closeAppsSignal'
+import { getCloseAppsEpoch, isCloseRunning, onCloseAppsRequested } from './closeAppsSignal'
 import { getGameOwnProcessNames, getLauncherExeName, hasContestedExeName } from './gameIdentity'
 import { setWatcherState } from './launchState'
 import { registerProcessScanObserver, type ProcessScanObserver } from './running'
@@ -501,8 +501,10 @@ function startNextQueued(): void {
   if (startInFlight !== null) {
     return
   }
+  // A game whose apps are still being closed keeps its place and lets the games
+  // behind it go first. The scan that follows every close starts it.
   const next = Array.from(watchers)
-    .filter(([, watcher]) => watcher.phase === 'queued')
+    .filter(([gameKey, watcher]) => watcher.phase === 'queued' && !isCloseRunning(gameKey))
     .sort(([, a], [, b]) => a.queuedAt - b.queuedAt)[0]
   if (next) {
     void tryStartWaitingApps(next[0])
@@ -575,7 +577,9 @@ async function startWaitingApps(gameKey: string, watcher: GameWatcher): Promise<
   // No await from this check to the registration, so nothing can take the lock
   // in between. That is also why `launchProfileApps` cannot refuse below: its
   // gate excepts this controller and the settle window is part of the check.
-  if (isLaunchLockBusy()) {
+  // A close can have begun during the read above, for the same reason it holds
+  // the start back in `startNextQueued`.
+  if (isLaunchLockBusy() || isCloseRunning(gameKey)) {
     return
   }
   const controller = registerActiveLaunch(gameKey, 'watcher')

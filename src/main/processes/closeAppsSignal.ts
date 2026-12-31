@@ -6,6 +6,10 @@
  * what the user just closed. `killLaunchedApps` is the one function behind the
  * row's Close Apps, the tray's and auto-close's, and it reports here first.
  *
+ * And whether a close is still running, whoever asked for it, the end of a race
+ * included. That one is not Close Apps to the watcher: its wait goes on, and it
+ * only holds the next race's apps back until the close is over.
+ *
  * A leaf module, so `kill.ts` can report into it and `gameWatcher.ts` can listen
  * without either importing the other.
  */
@@ -16,6 +20,9 @@ const listeners = new Set<CloseAppsListener>()
 const gameEpochs = new Map<string, number>()
 // The tray closes every game's apps at once and names none.
 let allGamesEpoch = 0
+// Closes in progress, by the game they close for; undefined is the tray's, for
+// every game. A set of marks rather than a count, so ending one twice is safe.
+const runningCloses = new Set<{ gameKey: string | undefined }>()
 
 /**
  * Records that Close Apps ran for `gameKey`, or for every game when it is
@@ -54,4 +61,30 @@ export function onCloseAppsRequested(listener: CloseAppsListener): () => void {
   return () => {
     listeners.delete(listener)
   }
+}
+
+/**
+ * Marks a close as running for `gameKey`, or for every game when it is
+ * undefined; returns the end, which may be called more than once.
+ *
+ * The end belongs in a `finally`: a close that throws and never ends would keep
+ * every later race of that game waiting.
+ */
+export function beginClose(gameKey: string | undefined): () => void {
+  const mark = { gameKey }
+  runningCloses.add(mark)
+  return () => {
+    runningCloses.delete(mark)
+  }
+}
+
+/**
+ * Whether apps of this game are being closed right now. An app started meanwhile
+ * either counts as already running and is then closed, or comes up before the
+ * close checks its result and is reported as one that would not close.
+ */
+export function isCloseRunning(gameKey: string): boolean {
+  return Array.from(runningCloses).some(
+    (close) => close.gameKey === undefined || close.gameKey === gameKey
+  )
 }
