@@ -599,6 +599,19 @@ test('Close Apps during a race of a game started directly ends the watch', async
   expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
 })
 
+test('that watch ends even when the game was restarted before the next scan', async () => {
+  configure({ gamePath: 'C:/Games/AC/acs.exe', profile: acProfile({ trackedProcessPaths: [] }) })
+  const { watcher, signal } = await load()
+
+  watcher.armLaunchWatcher('ac', [])
+  await scan([acs(10)])
+  signal.notifyCloseAppsRequested('ac')
+  await scan([acs(11)])
+
+  expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+})
+
 test('Close Apps during the short launch does not restart the group either', async () => {
   const { watcher, signal } = await load()
   launchProfileAppsMock.mockImplementationOnce(async () => {

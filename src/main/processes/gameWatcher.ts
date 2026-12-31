@@ -302,14 +302,21 @@ function rearm(
 }
 
 /**
- * The race is over, or Close Apps ended the watcher's part in it. A
- * launch-origin watch of a game started directly, with no launcher in front of
- * it, has nothing left to wait for: there is no next race without the user
- * starting the game again. Anything else waits for the next race.
+ * A launch-origin watch of a game started directly, with no launcher in front
+ * of it, lasts one race: there is no next one without the user starting the
+ * game again.
+ */
+function lastsOneRace(watcher: GameWatcher): boolean {
+  return watcher.origin === 'launch' && watcher.inputs.launcherName === undefined
+}
+
+/**
+ * The race is over, or Close Apps ended the watcher's part in it. A watch that
+ * lasts one race ends with it; anything else waits for the next race.
  */
 function endSession(gameKey: string, watcher: GameWatcher, reason = 'the game exited'): void {
   watcher.sessionPids = new Set()
-  if (watcher.origin === 'launch' && watcher.inputs.launcherName === undefined) {
+  if (lastsOneRace(watcher)) {
     disarmGameWatcher(gameKey, reason)
     return
   }
@@ -392,7 +399,7 @@ function observeWatcher(
     watcher.closeAppsEpoch = getCloseAppsEpoch(gameKey)
     const closedRaceGone =
       watcher.sessionPids.size > 0 && ![...watcher.sessionPids].some((pid) => livePids.has(pid))
-    if (closedRaceGone && newPids.length > 0) {
+    if (closedRaceGone && newPids.length > 0 && !lastsOneRace(watcher)) {
       // The closed race ended and the next one began before this scan. Close
       // Apps was about the closed one (CodeRabbit on #1189).
       watcher.sessionPids = new Set(newPids)
