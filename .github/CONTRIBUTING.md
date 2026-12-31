@@ -17,6 +17,8 @@ The app directory on simlauncher.com lists sim-racing companion apps. To suggest
 
 An app is considered for a listing once it has three months of dated public releases, counted from its own first release. After that it is reviewed like any other submission, and a listing is still a judgement call.
 
+A closed-source Windows app that costs money, or has a paid plan, also needs a code-signed installer or a store listing (Microsoft Store, for example) before it is listed. The directory links people straight to a download.
+
 ## Proposing a code change
 
 1. Open an issue first, or comment on an existing one, and say what you want to change. This avoids work on something that will not be merged. A typo or another docs-only fix can go straight to a pull request. A code change needs an issue, however small, because the commit hook asks for its number (step 5).
