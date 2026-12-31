@@ -9,13 +9,22 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 const readRunningProcessNamesMock = vi.fn()
 const invalidateProcessNameCacheMock = vi.fn()
 const killLaunchedAppsMock = vi.fn(async () => ({ success: true, closedCount: 1, failures: [] }))
+const killProfileAppsMock = vi.fn(async () => ({ success: true, closedCount: 1, failures: [] }))
 
 const ARMED = { closeAppsOnGameExit: true }
+
+interface TestUtility {
+  id: string
+  path: string
+  startWhen?: 'gameRunning'
+}
 
 // Game keys with a launch sequence in flight, mirroring activeLaunchControllers.
 const launchingGames = new Set<string>()
 // The real map lives in state.ts so registerActiveLaunch can clear it.
 const seenRunning = new Map<string, { since: number; exeNames: ReadonlySet<string> }>()
+// The same for the game's own process, the evidence of #987's second track.
+const gameProcessSeen = new Map<string, { since: number; exeNames: ReadonlySet<string> }>()
 const launchGenerations = new Map<string, number>()
 // perf_hooks is NOT driven by vitest fake timers, so the monotonic clock is
 // mocked and advanced through one helper alongside the timers. Two clocks moved
@@ -28,11 +37,15 @@ async function advance(ms: number): Promise<void> {
 }
 
 // Mirrors registerActiveLaunch: registering a launch bumps the generation and
-// drops the previous session's evidence, both synchronously.
-function startLaunch(gameKey: string): void {
+// drops the previous session's evidence, both synchronously. The game watcher's
+// short launch bumps the generation and keeps the evidence (#987).
+function startLaunch(gameKey: string, origin: 'user' | 'watcher' = 'user'): void {
   launchingGames.add(gameKey)
   launchGenerations.set(gameKey, (launchGenerations.get(gameKey) ?? 0) + 1)
-  seenRunning.delete(gameKey)
+  if (origin === 'user') {
+    seenRunning.delete(gameKey)
+    gameProcessSeen.delete(gameKey)
+  }
 }
 
 function endLaunch(gameKey: string): void {
@@ -87,7 +100,7 @@ async function loadAutoCloseModule(opts?: {
         ])
       )
     }),
-    killProfileApps: vi.fn(),
+    killProfileApps: killProfileAppsMock,
     getClosableLaunchedAppGameKeys: vi.fn(() => new Set<string>()),
     pruneUnclosedProcesses: vi.fn()
   }
@@ -109,7 +122,8 @@ async function loadAutoCloseModule(opts?: {
     // through a scenario the way the real registry would.
     isLaunchActiveForGame: (gameKey: string) => launchingGames.has(gameKey),
     getLaunchGeneration: (gameKey: string) => launchGenerations.get(gameKey) ?? 0,
-    gamesSeenRunning: seenRunning
+    gamesSeenRunning: seenRunning,
+    gameProcessSeenRunning: gameProcessSeen
   }
   vi.doMock('./state', () => stateMock)
   vi.doMock('/src/main/processes/state.ts', () => stateMock)
@@ -126,7 +140,18 @@ async function loadAutoCloseModule(opts?: {
     // through their fixtures, so stubbing it would decide the answer here
     // instead of exercising it.
     isProcessTrackingEnabled: (profile: { trackingEnabled?: boolean } | undefined) =>
-      profile?.trackingEnabled !== false
+      profile?.trackingEnabled !== false,
+    // Fixtures give a utility its path directly, so these two only sort them
+    // into the groups. The real ones have their own suite.
+    hasGameRunningUtilities: (profile: { utilities?: TestUtility[] }) =>
+      (profile.utilities ?? []).some((utility) => utility.startWhen === 'gameRunning'),
+    buildActiveProfileLaunchEntries: (gameKey: string, phase?: 'launch' | 'gameRunning') => {
+      const profile = (opts?.profiles ?? {})[gameKey] as { utilities?: TestUtility[] } | undefined
+      const game = { id: gameKey, path: opts?.gamePaths?.[gameKey] ?? '', startWhen: undefined }
+      return [game, ...(profile?.utilities ?? [])]
+        .filter((entry) => !phase || (entry.startWhen ?? 'launch') === phase)
+        .map(({ id, path: appPath }) => ({ key: id, path: appPath }))
+    }
   }
   vi.doMock('../profiles', () => profilesMock)
   vi.doMock('/src/main/profiles.ts', () => profilesMock)
@@ -152,6 +177,11 @@ async function loadAutoCloseModule(opts?: {
   return import('../../src/main/processes/autoClose')
 }
 
+// What an auto-close asks for: the companions resolved at arming, and that the
+// close knows nobody clicked it, which is what makes it leave another live
+// game's apps alone (#878).
+const AUTOMATIC_CLOSE = { companionTargets: expect.any(Map), automatic: true }
+
 // The default world: one armed game whose exe is running.
 const AC_PROFILES = { ac: { ...ARMED } }
 const AC_GAME_PATHS = { ac: 'C:/Games/acs.exe' }
@@ -163,11 +193,13 @@ beforeEach(() => {
   vi.useFakeTimers()
   launchingGames.clear()
   seenRunning.clear()
+  gameProcessSeen.clear()
   launchGenerations.clear()
   monotonicNow = 0
   readRunningProcessNamesMock.mockReset()
   invalidateProcessNameCacheMock.mockReset()
   killLaunchedAppsMock.mockClear()
+  killProfileAppsMock.mockClear()
 })
 
 afterEach(() => {
@@ -212,7 +244,7 @@ test('an armed game closes its companions once the grace window elapses (#204)',
   expect(killLaunchedAppsMock).not.toHaveBeenCalled()
 
   await advance(1)
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', AUTOMATIC_CLOSE)
   // The confirming read must not be served from the 500ms cache, or the check
   // adjacent to the kill is not actually fresh.
   expect(invalidateProcessNameCacheMock).toHaveBeenCalled()
@@ -307,7 +339,7 @@ test('a close aborted by a failed read can still arm again afterwards (#204)', a
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', AUTOMATIC_CLOSE)
 })
 
 // The permission check has to be as adjacent to the kill as the presence check
@@ -636,7 +668,7 @@ test('a stub-launched game arms once a secondary executable is configured (#204)
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', AUTOMATIC_CLOSE)
 })
 
 test('a secondary executable still running keeps the session open (#204)', async () => {
@@ -673,7 +705,7 @@ test('a stub-launched game arms on a bare secondary exe name (#929)', async () =
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', AUTOMATIC_CLOSE)
 })
 
 test('a bare secondary exe name still running keeps the session open (#929)', async () => {
@@ -765,7 +797,7 @@ test('a long session measured across many scans still closes (#204)', async () =
   observeProcessScan(GONE)
   await advance(AUTO_CLOSE_GRACE_MS)
 
-  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', { companionTargets: expect.any(Map) })
+  expect(killLaunchedAppsMock).toHaveBeenCalledWith('ac', AUTOMATIC_CLOSE)
 })
 
 test('a profile with tracking turned off never arms (#204)', async () => {
@@ -1159,4 +1191,367 @@ test('the close acts on the companions resolved when it armed (#827)', async () 
     { companionTargets: Map<string, unknown> }
   ]
   expect([...options.companionTargets.keys()]).toEqual(['name:simhub.exe'])
+})
+
+// #987: the apps that wait for the game end with the game's own process, and
+// everything else with the launcher, as before. What each close then does to
+// real processes is covered in endEachGroup.test.ts.
+describe('each group ends with its own process (#987)', () => {
+  const CM_PATHS = { ac: 'C:/Games/Content Manager.exe' }
+  const VR = { id: 'customapp1', path: 'C:/Tools/VR.exe' }
+  const CREW_CHIEF = {
+    id: 'customapp2',
+    path: 'C:/Tools/CrewChief.exe',
+    startWhen: 'gameRunning' as const
+  }
+  const ONCE_RUNNING = [{ key: CREW_CHIEF.id, path: CREW_CHIEF.path }]
+  const raceProfile = (overrides: Record<string, unknown> = {}) => ({
+    ...ARMED,
+    id: 'race',
+    trackedProcessPaths: ['acs.exe'],
+    utilities: [VR, CREW_CHIEF],
+    ...overrides
+  })
+
+  const read = (...names: string[]) => ({ processNames: new Set(names), succeeded: true })
+  const CM_ONLY = read('content manager.exe')
+  const RACING = read('content manager.exe', 'acs.exe')
+  const RACING_WITHOUT_CM = read('acs.exe')
+  const NOTHING = read()
+
+  /** Loads the module; `see` is one scan, with the final read answering the same. */
+  async function load(opts: {
+    profiles?: Record<string, Record<string, unknown>>
+    gamePaths?: Record<string, string>
+  }) {
+    const module = await loadAutoCloseModule({
+      profiles: opts.profiles ?? { ac: raceProfile() },
+      gamePaths: opts.gamePaths ?? CM_PATHS
+    })
+    const see = (scan: { processNames: Set<string>; succeeded: boolean }) => {
+      readRunningProcessNamesMock.mockResolvedValue(scan)
+      module.observeProcessScan(scan)
+    }
+    return { ...module, see }
+  }
+
+  // The S7 measurement of the plan. A profile written before #987 has no app
+  // that waits for the game, and nothing about it may change.
+  test('an existing profile closes everything when the launcher session ends, as in 1.3.1', async () => {
+    const existing = raceProfile({ utilities: [VR, { ...CREW_CHIEF, startWhen: undefined }] })
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles: { ac: existing } })
+
+    see(CM_ONLY)
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS * 4)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  test("the once-running group closes 15 s after the game's own process exits while CM stays open", async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(CM_ONLY)
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS - 1)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    await advance(1)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(killProfileAppsMock).toHaveBeenCalledWith('ac', ONCE_RUNNING, { automatic: true })
+    // Decided on a fresh read, like the launcher track's close.
+    expect(invalidateProcessNameCacheMock).toHaveBeenCalled()
+
+    // Once, not on every scan that still finds the game gone.
+    for (let elapsed = 0; elapsed < AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
+      await advance(2000)
+      see(CM_ONLY)
+    }
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('the before group keeps running through two races and the time between', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(CM_ONLY)
+    for (const race of [1, 2]) {
+      see(RACING)
+      // The watcher starts the group for this race, which keeps the evidence.
+      startLaunch('ac', 'watcher')
+      endLaunch('ac')
+      await advance(MIN_SESSION_MS)
+      see(CM_ONLY)
+      await advance(AUTO_CLOSE_GRACE_MS)
+      expect(killProfileAppsMock).toHaveBeenCalledTimes(race)
+      await advance(10 * 60_000)
+      see(CM_ONLY)
+    }
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+    killProfileAppsMock.mock.calls.forEach((call) =>
+      expect(call).toEqual(['ac', ONCE_RUNNING, { automatic: true }])
+    )
+
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a race starting inside the grace cancels the pending close', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS / 2)
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    // The control: the race that cancelled it closes the group when it ends.
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a race only the final read sees cancels the close too', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    readRunningProcessNamesMock.mockResolvedValue(RACING)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    // Not lost either: the group still closes when that race ends.
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a failed read is neither the end of a race nor the end of the close', async () => {
+    const { see, observeProcessScan, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    observeProcessScan(READ_FAILED)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    see(CM_ONLY)
+    readRunningProcessNamesMock.mockResolvedValue(READ_FAILED)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    // The next scan arms again, so one failed read does not lose the close.
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a game started directly closes both groups together once', async () => {
+    const direct = raceProfile({ trackedProcessPaths: undefined })
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({
+      profiles: { ac: direct },
+      gamePaths: AC_GAME_PATHS
+    })
+
+    see(RUNNING)
+    await advance(MIN_SESSION_MS)
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('a session under two minutes closes nothing in the game track', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(CM_ONLY)
+    await advance(MIN_SESSION_MS)
+    see(RACING)
+    await advance(MIN_SESSION_MS - 1)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('the launcher closing during a race closes nothing until the game exits', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(RACING_WITHOUT_CM)
+    await advance(AUTO_CLOSE_GRACE_MS * 4)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  // The launcher is back, so its session goes on, and the race is over all the
+  // same.
+  test('the launcher reopened inside the grace keeps only the before group', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(RACING_WITHOUT_CM)
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS / 2)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  test('the launcher closing after the race moves only its own close', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(5000)
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS - 5000)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+
+    await advance(5000)
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('the group that closes is the one resolved when the race ended', async () => {
+    const profiles = { ac: raceProfile() }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    // Inside the window: VR moved into the group, Crew Chief out of it.
+    profiles.ac.utilities = [
+      { ...VR, startWhen: 'gameRunning' as const },
+      { ...CREW_CHIEF, startWhen: undefined as never }
+    ]
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killProfileAppsMock).toHaveBeenCalledWith('ac', ONCE_RUNNING, { automatic: true })
+  })
+
+  // Two slots can point at one exe (#357). In both groups at once, it belongs to
+  // the group that must keep running.
+  test('an app that is in both groups stays with the before group', async () => {
+    const shared = { ...VR, id: 'customapp3', startWhen: 'gameRunning' as const }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({
+      profiles: { ac: raceProfile({ utilities: [VR, CREW_CHIEF, shared] }) }
+    })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killProfileAppsMock).toHaveBeenCalledWith('ac', ONCE_RUNNING, { automatic: true })
+  })
+
+  // `killProfileApps` refuses a whole list over one path that is not a file, so
+  // an uninstalled app must not keep the rest of its group running.
+  test('an app that is no longer on disk does not hold up its group', async () => {
+    const gone = { id: 'customapp3', path: 'C:/Tools/not-an-exe', startWhen: 'gameRunning' }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({
+      profiles: { ac: raceProfile({ utilities: [VR, CREW_CHIEF, gone] }) }
+    })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killProfileAppsMock).toHaveBeenCalledWith('ac', ONCE_RUNNING, { automatic: true })
+  })
+
+  test.each([
+    ['a launch', (profile: Record<string, unknown>) => void [profile, startLaunch('ac')]],
+    ['another active profile', (profile: Record<string, unknown>) => void (profile.id = 'other')],
+    [
+      'closing on exit turned off',
+      (profile: Record<string, unknown>) => void (profile.closeAppsOnGameExit = false)
+    ]
+  ])('%s inside the grace stands the close down', async (_case, change) => {
+    const profiles: Record<string, Record<string, unknown>> = { ac: raceProfile() }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    change(profiles.ac)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  // The names travel with the session (#874), on this track too: a secondary
+  // repointed mid-race is not the race ending.
+  test("the game's own process renamed in the profile mid-race is not its exit", async () => {
+    const profiles = { ac: raceProfile() }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    profiles.ac.trackedProcessPaths = ['acs_pro.exe']
+    see(RACING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('the debug snapshot reports both tracks', async () => {
+    const { see, describeAutoClose, MIN_SESSION_MS } = await load({})
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    expect(describeAutoClose(monotonicNow)).toEqual([
+      expect.objectContaining({
+        gameKey: 'ac',
+        armed: true,
+        watchedExeNames: ['content manager.exe', 'acs.exe'],
+        seenRunningForMs: MIN_SESSION_MS,
+        gameTrack: {
+          watchedExeNames: ['acs.exe'],
+          seenRunningForMs: MIN_SESSION_MS,
+          pendingClose: undefined
+        }
+      })
+    ])
+
+    see(CM_ONLY)
+    const [afterTheRace] = describeAutoClose(monotonicNow)
+    expect(afterTheRace.pendingClose).toBeUndefined()
+    expect(afterTheRace.gameTrack).toMatchObject({
+      seenRunningForMs: undefined,
+      pendingClose: {
+        firesInMs: 15_000,
+        armedExeNames: ['acs.exe'],
+        armedCloseTargets: [CREW_CHIEF.path],
+        stillSameArming: true
+      }
+    })
+  })
 })

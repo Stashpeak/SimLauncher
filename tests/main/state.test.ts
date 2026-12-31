@@ -5,6 +5,7 @@ import {
   abortActiveLaunches,
   consumeProcessNameMismatchWarningSuppression,
   dismissAppIcon,
+  gameProcessSeenRunning,
   gamesSeenRunning,
   getGamesHeldDuringClose,
   getLaunchGeneration,
@@ -177,6 +178,24 @@ test('registering a launch clears that game exit evidence (#204)', () => {
 
   unregisterActiveLaunch('iracing', controller)
   gamesSeenRunning.clear()
+})
+
+// #987: the same evidence for the game's own process, under the same rule. The
+// watcher's short launch belongs to the race that is running, so it keeps it;
+// without that no race would last long enough to close its apps.
+test("a user launch clears the evidence of the game's own process, the watcher's keeps it (#987)", () => {
+  const evidence = { since: 0, exeNames: new Set(['acs.exe']) }
+  gameProcessSeenRunning.set('ac', evidence)
+  gameProcessSeenRunning.set('acc', evidence)
+
+  unregisterActiveLaunch('ac', registerActiveLaunch('ac', 'watcher'))
+  expect(gameProcessSeenRunning.has('ac')).toBe(true)
+
+  unregisterActiveLaunch('ac', registerActiveLaunch('ac'))
+  expect(gameProcessSeenRunning.has('ac')).toBe(false)
+  expect(gameProcessSeenRunning.has('acc')).toBe(true)
+
+  gameProcessSeenRunning.clear()
 })
 
 test('isLaunchActiveForGame tracks the registration it is named for (#204)', () => {
