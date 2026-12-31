@@ -405,6 +405,32 @@ test('it is enabled while the running-apps poll is stopped', async () => {
   expect(isEnabled()).toBe(false)
 })
 
+// The renderer drops its subscription when the last game is removed, which can
+// happen before the first read has answered. No poll may start for nobody: its
+// scans would skip the read, and an early "nothing runs" would stand for good.
+test('it stays enabled when the subscriber leaves before the first read has answered', async () => {
+  configure({ ac: profile(['customapp1']) })
+  app = await boot()
+
+  let finishRead = () => {}
+  nextReadGate = new Promise((resolve) => {
+    finishRead = resolve
+  })
+  stops.push(() => app.running.unsubscribeRunningApps(webContents))
+  const subscribed = app.running.subscribeRunningApps(webContents)
+  app.running.unsubscribeRunningApps(webContents)
+  finishRead()
+  await subscribed
+  expect(isEnabled()).toBe(true)
+  expect(app.running.describeRunningAppsMonitor()).toMatchObject({
+    monitorActive: false,
+    subscribers: 0
+  })
+
+  await subscribe()
+  expect(isEnabled()).toBe(false)
+})
+
 test('a launch enables it from its registration, before anything has started', async () => {
   await bootIdle()
   expect(isEnabled()).toBe(false)

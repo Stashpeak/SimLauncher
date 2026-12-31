@@ -1015,7 +1015,9 @@ export async function subscribeRunningApps(
   // self-corrected it. One-time and self-healing, but avoidable.
   lastPublishedRunningAppsCount = apps.length
   lastRunningAppsSnapshot = normalizeRunningAppsSnapshot({ apps, closableGameKeys })
-  startRunningAppsMonitor()
+  // The subscriber can have left during the read. A poll with nobody to publish
+  // to reads nothing, yet it would vouch for this read's answer to the tray (#883).
+  if (runningAppsSubscribers.size > 0) startRunningAppsMonitor()
 
   // This bootstrap answer is the one that matters most for #673: after a
   // restart it is the FIRST thing the row learns, and before this change it

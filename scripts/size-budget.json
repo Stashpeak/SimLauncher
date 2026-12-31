@@ -7,7 +7,7 @@
   ],
   "thresholdCodeLines": 300,
   "budgets": {
-    "src/main/ipc/config.ts": 466,
+    "src/main/ipc/config.ts": 468,
     "src/main/ipc/launch.ts": 298,
     "src/main/processes/gameWatcher.ts": 445,
     "src/main/processes/kill.ts": 627,

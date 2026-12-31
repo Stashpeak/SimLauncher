@@ -1,5 +1,9 @@
 export { AUTO_CLOSE_GRACE_MS, initAutoClose } from './processes/autoClose'
-export { initCloseAppsAvailability, isCloseAppsAvailable } from './processes/closeAppsAvailability'
+export {
+  initCloseAppsAvailability,
+  isCloseAppsAvailable,
+  noteCompanionsChanged
+} from './processes/closeAppsAvailability'
 export { getCloseAppsEpoch } from './processes/closeAppsSignal'
 export {
   GAME_WATCHER_LAUNCH_RESULT_CHANNEL,

@@ -73,6 +73,7 @@ async function loadConfigModule() {
   // assertion failure (CodeRabbit on #842).
   vi.doMock('../../src/main/processes', () => ({
     publishRunningApps: vi.fn(async () => {}),
+    noteCompanionsChanged: vi.fn(),
     abortActiveLaunches: vi.fn(),
     cancelDepartingHandoffs: vi.fn(() => 0),
     cancelPendingElevatedHandoffs: vi.fn(() => 0),
@@ -274,6 +275,26 @@ test('a rejected profile save does not republish (#591)', async () => {
   await invokeProfileHandler('save-profile', '', { activeProfileId: 'default', profiles: [] })
 
   expect(publishRunningApps).not.toHaveBeenCalled()
+})
+
+// A new path can point at an app that already runs, and no publish follows a
+// settings save, so the tray's Close Apps has to hear that its answer is old.
+test('save-settings marks what Close Apps would close as changed, after the write (#883)', async () => {
+  await loadConfigModule()
+  const { noteCompanionsChanged, publishRunningApps } = await import('../../src/main/processes')
+  const { store } = await import('../../src/main/store')
+  const pathsWhenNoted: unknown[] = []
+  vi.mocked(noteCompanionsChanged).mockImplementation(() => {
+    pathsWhenNoted.push(store.get('appPaths'))
+  })
+
+  await invokeSaveSettings({ appPaths: { simhub: 'C:/Tools/SimHub.exe' }, customSlots: 1 })
+  expect(pathsWhenNoted).toEqual([{ simhub: 'C:/Tools/SimHub.exe' }])
+  // Said without a process read of its own: the next poll looks.
+  expect(publishRunningApps).not.toHaveBeenCalled()
+
+  await invokeSaveSettings({})
+  expect(noteCompanionsChanged).toHaveBeenCalledTimes(1)
 })
 
 // #859: Windows 11's own "Copy as path" wraps the value in double quotes, so the
