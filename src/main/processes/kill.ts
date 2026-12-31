@@ -899,23 +899,18 @@ export async function killLaunchedApps(
   // initial scan below is pending, and its `exit` publish would then land with
   // nothing holding the game. Held until every leftover is registered as
   // unclosed, see holdGamesDuringClose (#976).
-  const releaseHeldGames = holdGamesDuringClose(getLaunchedGameKeys(gameKey))
-  const endClose = beginClose(gameKey)
-  const onClosed = () => {
-    releaseHeldGames()
-    endClose()
-  }
+  const endClose = markClosing(gameKey)
   try {
-    return await closeLaunchedApps(gameKey, strandedPromptCount, onClosed, options)
+    return await closeLaunchedApps(gameKey, strandedPromptCount, endClose, options)
   } finally {
-    onClosed()
+    endClose()
   }
 }
 
 async function closeLaunchedApps(
   gameKey: string | undefined,
   strandedPromptCount: number,
-  onClosed: () => void,
+  endClose: () => void,
   options: KillLaunchedAppsOptions
 ): Promise<KillResult> {
   const read = await readRunningProcessNames()
@@ -972,9 +967,23 @@ async function closeLaunchedApps(
   // until the next scan. The close is over for the watcher as well, and the
   // publish's own scan is what starts a race it kept waiting (#987). The
   // caller's `finally` does both on the error path.
-  onClosed()
+  endClose()
   await publishRunningApps('kill')
   return withStrandedConsentPrompts(result, strandedPromptCount)
+}
+
+/**
+ * Marks a close as running for the two that must know: the running poll holds
+ * its games as launched (#976), and the watcher starts no race of theirs into it
+ * (#987). Returns the end of both, which may be called more than once.
+ */
+function markClosing(gameKey?: string): () => void {
+  const releaseHeldGames = holdGamesDuringClose(getLaunchedGameKeys(gameKey))
+  const endClose = beginClose(gameKey)
+  return () => {
+    releaseHeldGames()
+    endClose()
+  }
 }
 
 /**
@@ -1260,9 +1269,9 @@ export async function killProfileApps(
   )
 
   if (options?.automatic) {
-    // For the watcher, as in killLaunchedApps. A switch needs no mark: it holds
-    // the launch lock, and a race waits for that anyway.
-    const endClose = beginClose(gameKey)
+    // As killLaunchedApps does. A switch needs no mark: it holds the launch
+    // lock, and a race waits for that anyway.
+    const endClose = markClosing(gameKey)
     try {
       const attempts = await closeAppsAfterGame(gameKey, entriesToKill)
       const result = await finalizeKillAttempts(attempts, gameKey)

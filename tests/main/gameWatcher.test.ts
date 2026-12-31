@@ -323,6 +323,27 @@ test('the short launch keeps the session evidence', async () => {
 })
 
 describe('the watcher queues for the launch lock', () => {
+  // The same wait for a close of the same game's apps (#987). The integration
+  // suite covers one that is already running when the race is seen; this one
+  // begins under the watcher's own read.
+  test('a close that begins during the re-check holds the start back until it ends', async () => {
+    const { watcher, signal } = await load()
+    watcher.armLaunchWatcher('ac', [CM_PROC])
+    let endClose = () => {}
+
+    await scan([CM_PROC, acs(200)], () => {
+      endClose = signal.beginClose('ac')
+      return read(CM_PROC, acs(200))
+    })
+    expect(launchProfileAppsMock).not.toHaveBeenCalled()
+    expect(phaseOf()).toMatchObject({ phase: 'queued' })
+
+    endClose()
+    await scan([CM_PROC, acs(200)])
+    expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+    expect(phaseOf()).toMatchObject({ phase: 'inSession' })
+  })
+
   test('the watcher queues while another game is launching and starts after it', async () => {
     const { watcher, state } = await load()
     watcher.armLaunchWatcher('ac', [CM_PROC])

@@ -405,10 +405,34 @@ describe('each group ends with its own process (#987)', () => {
     ;(storeData.appPaths as Record<string, string>).customapp3 = 'C:/Tools/OtherPedals.exe'
     await advance(PAST_THE_CLOSE)
     expect([isRunning(CREW_CHIEF), isRunning(PEDALS)]).toEqual([true, true])
+    // Nobody sees an automatic close's result, so the log has to say it.
+    const { writeAppErrorLog } = await import('../../src/main/errorLog')
+    expect(writeAppErrorLog).toHaveBeenCalledWith(
+      'autoClose',
+      expect.stringContaining('[ac] The apps that wait for the game were left running')
+    )
 
     endProcess(CM)
     await advance(PAST_THE_CLOSE)
     expect([isRunning(VR), isRunning(CREW_CHIEF)]).toEqual([false, false])
+  })
+
+  // As Close Apps does (#976): without the hold, a companion that cannot be
+  // closed drops out of the row until the close has registered it as left over.
+  test('the row counts the game as launched for the length of the close', async () => {
+    const { launch, getGamesHeldDuringClose } = await boot()
+    await launchAndRace(launch)
+
+    let heldDuringTheClose: string[] | undefined
+    duringForcedKill = {
+      path: CREW_CHIEF,
+      run: () => (heldDuringTheClose = getGamesHeldDuringClose())
+    }
+    endProcess(ACS)
+    await advance(PAST_THE_CLOSE)
+
+    expect(heldDuringTheClose).toEqual(['ac'])
+    expect(getGamesHeldDuringClose()).toEqual([])
   })
 })
 
@@ -517,6 +541,33 @@ describe('a race that begins while the last one is being closed (#987)', () => {
       expect(watcherResults()).toHaveLength(2)
     }
   )
+
+  // The race is queued behind the close, not lost to it, so the tray has to keep
+  // offering the one way to stop it (#883), and taking it has to work.
+  test('Close Apps while a close holds a race back starts nothing for that race', async () => {
+    const { launch, killLaunchedApps, watcherOf } = await boot()
+    const { isCloseAppsAvailable } = await import('../../src/main/processes/closeAppsAvailability')
+    await launchAndRace(launch)
+
+    taskkillMs = 10 * SECOND
+    let secondRaceAt = 0
+    duringForcedKill = {
+      path: CREW_CHIEF,
+      run: () => {
+        startProcess(ACS)
+        secondRaceAt = Date.now()
+      }
+    }
+    endProcess(ACS)
+    await advance(20 * SECOND)
+    expect(secondRaceAt).toBeGreaterThan(0)
+    expect(watcherOf('ac')?.phase).toBe('queued')
+    expect(isCloseAppsAvailable()).toBe(true)
+
+    await run(killLaunchedApps(), 40 * SECOND)
+    expect(startsOf(CREW_CHIEF)).toHaveLength(1)
+    expect([isRunning(ACS), isRunning(CREW_CHIEF), isRunning(VR)]).toEqual([true, false, false])
+  })
 
   test("another game's race is not held up by this close", async () => {
     configure(
@@ -713,6 +764,31 @@ describe('an automatic close leaves what another live game has enabled (#878)', 
     await launchAcAndDrive(launch)
     await launch('acc')
     storeData.gamePaths = { ac: ACS, acc: 'C:/Games/ACC/other.exe' }
+    await advance(PAST_THE_SETTLE)
+
+    endProcess(ACS)
+    await advance(PAST_THE_CLOSE)
+
+    expect([isRunning(ACC), isRunning(SIMHUB), isRunning(VR)]).toEqual([true, true, false])
+  })
+
+  // What SimLauncher started for the other game is that game's too, also after
+  // its profile stopped listing the app.
+  test('the same for an app SimLauncher started for the other game', async () => {
+    configure({ ac: acDirect(), acc: accWith() }, { ac: ACS, acc: ACC })
+    const { launch } = await boot()
+    startProcess(ACS)
+    startProcess(VR)
+    await advance(3 * MINUTE)
+    // Spaced out, so no tick of the poll that began before a start judges it.
+    storeData.launchDelayMs = 5 * SECOND
+    const launching = launch('acc')
+    await advance(20 * SECOND)
+    await launching
+    storeData.profiles = {
+      ...(storeData.profiles as object),
+      acc: accWith({ utilities: [] })
+    }
     await advance(PAST_THE_SETTLE)
 
     endProcess(ACS)

@@ -11376,6 +11376,52 @@ describe('killProfileApps for an automatic close (#987)', () => {
     expect(taskkillTargets().sort()).toEqual(['4001', AGENT])
   })
 
+  // Two paths are two apps, and an agent is closed by its image name, so a held
+  // app is matched by path where both sides have one and by name otherwise.
+  test('another live game holds an app by its path, and an agent by its name (#878)', async () => {
+    runAt('C:/Tools/One/Overlay.exe', '4001')
+    runAt('C:/Tools/Garage61.exe', '4002')
+    runAt(`C:/Tools/${AGENT}`, '4003')
+    markExistingPath('C:/Tools/Two/Overlay.exe')
+    markExistingPath('C:/Games/acc.exe')
+    processNames.add('acc.exe')
+    const { killProfileApps } = await loadProcessModulesWithStore({
+      appPaths: {
+        customapp1: 'C:/Tools/One/Overlay.exe',
+        garage61: 'C:/Tools/Garage61.exe',
+        customapp2: 'C:/Tools/Two/Overlay.exe',
+        customapp3: `C:/Tools/${AGENT}`
+      },
+      gamePaths: { acc: 'C:/Games/acc.exe' },
+      profiles: {
+        acc: {
+          activeProfileId: 'default',
+          profiles: [
+            {
+              id: 'default',
+              name: 'Default',
+              utilities: [
+                { id: 'customapp2', enabled: true },
+                { id: 'customapp3', enabled: true }
+              ]
+            }
+          ]
+        }
+      }
+    })
+
+    await killProfileApps(
+      'ac',
+      [
+        { key: 'customapp1', path: 'C:/Tools/One/Overlay.exe' },
+        { key: 'garage61', path: 'C:/Tools/Garage61.exe' }
+      ],
+      { automatic: true }
+    )
+
+    expect(taskkillTargets().sort()).toEqual(['4001', '4002'])
+  })
+
   // A switch is the user's own action on this game. What it closes is decided
   // by the plan the user saw (#879), not by what another game is doing.
   test('a profile switch closes what it always did, another live game or not', async () => {

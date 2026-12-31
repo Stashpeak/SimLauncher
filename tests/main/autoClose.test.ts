@@ -1239,11 +1239,19 @@ describe('each group ends with its own process (#987)', () => {
   // that waits for the game, and nothing about it may change.
   test('an existing profile closes everything when the launcher session ends, as in 1.3.1', async () => {
     const existing = raceProfile({ utilities: [VR, { ...CREW_CHIEF, startWhen: undefined }] })
-    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles: { ac: existing } })
+    const { see, describeAutoClose, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({
+      profiles: { ac: existing }
+    })
 
     see(CM_ONLY)
     see(RACING)
     await advance(MIN_SESSION_MS)
+    // The second track never looks at such a profile.
+    expect(describeAutoClose(monotonicNow)[0].gameTrack).toEqual({
+      watchedExeNames: [],
+      seenRunningForMs: undefined,
+      pendingClose: undefined
+    })
     see(CM_ONLY)
     await advance(AUTO_CLOSE_GRACE_MS * 4)
     expect(killLaunchedAppsMock).not.toHaveBeenCalled()
@@ -1499,6 +1507,48 @@ describe('each group ends with its own process (#987)', () => {
     await advance(MIN_SESSION_MS)
     see(CM_ONLY)
     change(profiles.ac)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
+  // Off and on again inside the window is still off: the close the user stopped
+  // must not come back, on either track.
+  test.each([
+    ['a pending close', true],
+    ['the race it was turned off in', false]
+  ])('closing on exit turned off and on again does not bring back %s', async (_case, raceOver) => {
+    const profiles: Record<string, Record<string, unknown>> = { ac: raceProfile() }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    if (raceOver) see(NOTHING)
+    profiles.ac.closeAppsOnGameExit = false
+    see(NOTHING)
+    profiles.ac.closeAppsOnGameExit = true
+    see(NOTHING)
+    await advance(AUTO_CLOSE_GRACE_MS * 2)
+
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+    expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+  })
+
+  // The race is followed to its end even when nothing waits for the game any
+  // more. Left behind, its evidence would end a race that is long over the
+  // moment an app is put back into the group.
+  test('an app put back into the group after the race is not closed by that race', async () => {
+    const profiles: Record<string, Record<string, unknown>> = { ac: raceProfile() }
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({ profiles })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    profiles.ac.utilities = [VR]
+    see(RACING)
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    profiles.ac.utilities = [VR, CREW_CHIEF]
+    see(CM_ONLY)
     await advance(AUTO_CLOSE_GRACE_MS * 2)
 
     expect(killProfileAppsMock).not.toHaveBeenCalled()
