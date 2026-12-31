@@ -1493,7 +1493,7 @@ describe('each group ends with its own process (#987)', () => {
   })
 
   test.each([
-    ['a launch', (profile: Record<string, unknown>) => void [profile, startLaunch('ac')]],
+    ['a launch', () => startLaunch('ac')],
     ['another active profile', (profile: Record<string, unknown>) => void (profile.id = 'other')],
     [
       'closing on exit turned off',
