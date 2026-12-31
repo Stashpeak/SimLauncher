@@ -1,6 +1,7 @@
 import inspector from 'inspector'
 
 import { describeAutoClose } from './processes/autoClose'
+import { describeCloseAppsAvailability } from './processes/closeAppsAvailability'
 import { describeGameWatchers } from './processes/gameWatcher'
 import { describePathResolution } from './processes/pathResolution'
 import { describeRunningAppsMonitor } from './processes/running'
@@ -14,6 +15,7 @@ import {
   resolveActiveProfile
 } from './profiles'
 import { getStoredStringRecord } from './store'
+import { describeTray } from './tray'
 
 /**
  * The name the snapshot function is published under on `globalThis` in main.
@@ -76,6 +78,10 @@ export function buildDebugState() {
     processState: describeProcessState(),
     autoClose: describeAutoClose(),
     gameWatchers: describeGameWatchers(),
+    // What the tray's Close Apps item should say and why, beside what the item
+    // itself says, so a missed refresh shows as a difference (#883).
+    closeApps: describeCloseAppsAvailability(),
+    tray: describeTray(),
     runningApps: describeRunningAppsMonitor(),
     pathResolution: describePathResolution(),
     effectiveProfiles: describeEffectiveProfiles()

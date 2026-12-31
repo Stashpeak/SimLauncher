@@ -219,15 +219,48 @@ const pendingElevatedHandoffs = new Map<
   { entry: PendingElevatedHandoff; registeredAt: number }
 >()
 
+/** A prompt appeared, or at least one is over: answered, timed out or cancelled. */
+type PendingHandoffChange = 'registered' | 'ended'
+const handoffChangeListeners = new Set<(change: PendingHandoffChange) => void>()
+
+function reportHandoffChange(change: PendingHandoffChange): void {
+  handoffChangeListeners.forEach((listener) => listener(change))
+}
+
+/**
+ * Follows the registry, for the tray's Close Apps item (#883); returns the stop.
+ * A listener must not throw: it runs inside the elevated launch that registers
+ * and inside the cancel, and either would fail with it.
+ */
+export function onPendingElevatedHandoffChange(
+  listener: (change: PendingHandoffChange) => void
+): () => void {
+  handoffChangeListeners.add(listener)
+  return () => {
+    handoffChangeListeners.delete(listener)
+  }
+}
+
 export function registerPendingElevatedHandoff(
   handoffId: number,
   entry: PendingElevatedHandoff
 ): void {
   pendingElevatedHandoffs.set(handoffId, { entry, registeredAt: Date.now() })
+  reportHandoffChange('registered')
 }
 
 export function unregisterPendingElevatedHandoff(handoffId: number): void {
-  pendingElevatedHandoffs.delete(handoffId)
+  // False when a cancel already removed it, which reported the end then.
+  if (pendingElevatedHandoffs.delete(handoffId)) {
+    reportHandoffChange('ended')
+  }
+}
+
+/** Whether any handoff still waiting on its prompt satisfies `matches`. */
+export function hasPendingElevatedHandoff(
+  matches: (entry: PendingElevatedHandoff) => boolean
+): boolean {
+  return Array.from(pendingElevatedHandoffs.values()).some(({ entry }) => matches(entry))
 }
 
 /**
@@ -338,6 +371,7 @@ export function cancelPendingElevatedHandoffs(
   matches?: (entry: PendingElevatedHandoff) => boolean
 ): number {
   let killed = 0
+  const pendingBefore = pendingElevatedHandoffs.size
   pendingElevatedHandoffs.forEach(({ entry }, handoffId) => {
     if (gameKey !== undefined && entry.gameKey !== gameKey) {
       return
@@ -360,6 +394,9 @@ export function cancelPendingElevatedHandoffs(
       console.error('Failed to cancel a pending elevated handoff:', err)
     }
   })
+  if (pendingElevatedHandoffs.size < pendingBefore) {
+    reportHandoffChange('ended')
+  }
   return killed
 }
 
