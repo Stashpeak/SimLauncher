@@ -61,7 +61,8 @@ async function bootApp(opts: BootOptions = {}) {
     configureTray: vi.fn(() => callLog.push('configureTray')),
     createTray: vi.fn(() => callLog.push('createTray')),
     destroyTray: vi.fn(),
-    applyTrayVisibility: vi.fn()
+    applyTrayVisibility: vi.fn(),
+    refreshTrayCloseApps: vi.fn()
   }
   vi.doMock('./tray', () => trayMock)
   vi.doMock('/src/main/tray.ts', () => trayMock)
