@@ -185,14 +185,14 @@ test('registering a launch clears that game exit evidence (#204)', () => {
 // without that no race would last long enough to close its apps.
 test("a user launch clears the evidence of the game's own process, the watcher's keeps it (#987)", () => {
   const evidence = { since: 0, exeNames: new Set(['acs.exe']) }
-  gameProcessSeenRunning.set('ac', evidence)
+  gameProcessSeenRunning.set('rf2', evidence)
   gameProcessSeenRunning.set('acc', evidence)
 
-  unregisterActiveLaunch('ac', registerActiveLaunch('ac', 'watcher'))
-  expect(gameProcessSeenRunning.has('ac')).toBe(true)
+  unregisterActiveLaunch('rf2', registerActiveLaunch('rf2', 'watcher'))
+  expect(gameProcessSeenRunning.has('rf2')).toBe(true)
 
-  unregisterActiveLaunch('ac', registerActiveLaunch('ac'))
-  expect(gameProcessSeenRunning.has('ac')).toBe(false)
+  unregisterActiveLaunch('rf2', registerActiveLaunch('rf2'))
+  expect(gameProcessSeenRunning.has('rf2')).toBe(false)
   expect(gameProcessSeenRunning.has('acc')).toBe(true)
 
   gameProcessSeenRunning.clear()

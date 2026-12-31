@@ -188,6 +188,12 @@ export interface LaunchProfileAppsOptions {
  */
 export interface KillProfileAppsOptions {
   except?: AbortController
+  /**
+   * The apps that wait for the game are closed because it ended (#987), not
+   * because the user switched profiles. Unlike a switch this asks politely first
+   * when that is on, and leaves alone what another game holds (#878).
+   */
+  automatic?: boolean
 }
 
 /**

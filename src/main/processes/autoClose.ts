@@ -6,15 +6,16 @@ import { getStoredStringRecord } from '../store'
 import { isValidExePath } from '../utils'
 import { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } from '../../shared/domain/autoCloseTiming'
 
-import { getArmedGameExeNames, hasContestedExeName } from './gameIdentity'
-import { getProfileCompanionTargets, killLaunchedApps, type CompanionTarget } from './kill'
-import { registerProcessScanObserver, type ProcessScanObserver } from './running'
 import {
-  gamesSeenRunning,
-  getLaunchGeneration,
-  isLaunchActiveForGame,
-  type GameSessionEvidence
-} from './state'
+  AUTO_CLOSE_TRACKS,
+  gameTrack,
+  launcherTrack,
+  type ArmedSnapshot,
+  type AutoCloseTrack
+} from './autoCloseTracks'
+import { hasContestedExeName } from './gameIdentity'
+import { registerProcessScanObserver, type ProcessScanObserver } from './running'
+import { getLaunchGeneration, isLaunchActiveForGame, type GameSessionEvidence } from './state'
 import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
 import type { RunningProcessNamesResult } from './tasklist'
 
@@ -22,18 +23,14 @@ import type { RunningProcessNamesResult } from './tasklist'
 // (#945); re-exported so importers of this module do not change.
 export { AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS }
 
-// A game only becomes a close candidate by leaving `gamesSeenRunning`, so the
-// first observation after startup (or after the observer is re-registered) can
-// never look like an exit. The set lives in state.ts so that registering a
-// launch can clear it synchronously; see the comment there.
+// Everything below runs once per track (#987, `autoCloseTracks.ts`): the
+// launcher's session, whose end closes every app, and the game's own process,
+// whose end closes the apps that wait for the game.
 //
-// The arming and its deadline (on the performance.now() clock) ride along with
-// the timer only so the debug snapshot can show them (#867); the timer's own
-// closure is what acts.
-const pendingAutoCloses = new Map<
-  string,
-  { timer: ReturnType<typeof setTimeout>; armed: ArmedSnapshot; deadline: number }
->()
+// A game only becomes a close candidate by leaving a track's `evidence`, so the
+// first observation after startup (or after the observer is re-registered) can
+// never look like an exit. The evidence lives in state.ts so that registering a
+// launch can clear it synchronously; see the comment there.
 
 /**
  * Whether auto-close may act on this game right now. Re-checked immediately
@@ -98,8 +95,12 @@ function isAutoCloseArmed(gameKey: string): boolean {
  * nothing here either. Contention (`hasContestedExeName`) is still judged on
  * the configured names: that is about what the user has set up now.
  */
-function getWatchedExeNames(gameKey: string, sessionNames?: Iterable<string>): Set<string> {
-  return new Set([...(sessionNames ?? []), ...getArmedGameExeNames(gameKey)])
+function getWatchedExeNames(
+  track: AutoCloseTrack,
+  gameKey: string,
+  sessionNames?: Iterable<string>
+): Set<string> {
+  return new Set([...(sessionNames ?? []), ...track.getExeNames(gameKey)])
 }
 
 /**
@@ -114,44 +115,34 @@ function getWatchedExeNames(gameKey: string, sessionNames?: Iterable<string>): S
  * the timer in place, doomed by the generation check, and its old names must
  * not seed the new session (CodeRabbit on #1133).
  */
-function getSessionExeNames(gameKey: string): ReadonlySet<string> | undefined {
-  const evidence = gamesSeenRunning.get(gameKey)
+function getSessionExeNames(
+  track: AutoCloseTrack,
+  gameKey: string
+): ReadonlySet<string> | undefined {
+  const evidence = track.evidence.get(gameKey)
   if (evidence) {
     return evidence.exeNames
   }
-  const pending = pendingAutoCloses.get(gameKey)
+  const pending = track.pending.get(gameKey)
   return pending && isSameArming(gameKey, pending.armed) ? pending.armed.exeNames : undefined
 }
 
-/**
- * What was true when the window was armed, so the eventual kill can prove it is
- * still acting on that same intent rather than on whatever is configured 15
- * seconds later.
- */
-interface ArmedSnapshot {
-  profileId: string | undefined
-  // The names the session watched up to its end. The final check adds what is
-  // configured by then, the same union the observer uses.
-  exeNames: ReadonlySet<string>
-  launchGeneration: number
-  // Carried so the failed-read path can put the streak back exactly as it was,
-  // rather than restarting the clock and demanding another MIN_SESSION_MS.
-  seenRunningSince: number
-  // What the close acts on, resolved now rather than when the timer fires: the
-  // companions of the session that ended, not of the profile as edited inside
-  // the window. Enabling an app in the window does not get it closed, and
-  // disabling one does not spare it (#827, decision 8).
-  companionTargets: ReadonlyMap<string, CompanionTarget>
-}
-
-function captureArming(gameKey: string, evidence: GameSessionEvidence): ArmedSnapshot {
-  return {
-    profileId: getActiveProfileId(gameKey),
-    exeNames: evidence.exeNames,
-    launchGeneration: getLaunchGeneration(gameKey),
-    seenRunningSince: evidence.since,
-    companionTargets: getProfileCompanionTargets(gameKey)
-  }
+/** What the close will act on, or undefined when the track has nothing to close. */
+function captureArming(
+  track: AutoCloseTrack,
+  gameKey: string,
+  evidence: GameSessionEvidence
+): ArmedSnapshot | undefined {
+  const close = track.planClose(gameKey)
+  return (
+    close && {
+      profileId: getActiveProfileId(gameKey),
+      exeNames: evidence.exeNames,
+      launchGeneration: getLaunchGeneration(gameKey),
+      seenRunningSince: evidence.since,
+      close
+    }
+  )
 }
 
 /**
@@ -197,11 +188,11 @@ function isAnyRunning(exeNames: ReadonlySet<string>, processNames: Set<string>):
   return [...exeNames].some((exeName) => processNames.has(exeName))
 }
 
-function cancelPendingAutoClose(gameKey: string): void {
-  const pending = pendingAutoCloses.get(gameKey)
+function cancelPendingAutoClose(track: AutoCloseTrack, gameKey: string): void {
+  const pending = track.pending.get(gameKey)
   if (pending) {
     clearTimeout(pending.timer)
-    pendingAutoCloses.delete(gameKey)
+    track.pending.delete(gameKey)
   }
 }
 
@@ -211,8 +202,12 @@ function cancelPendingAutoClose(gameKey: string): void {
  * world to have changed, and the cached read is up to 500ms stale on top, so
  * the cache is dropped and one fresh read is taken here.
  */
-async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void> {
-  pendingAutoCloses.delete(gameKey)
+async function runAutoClose(
+  track: AutoCloseTrack,
+  gameKey: string,
+  armed: ArmedSnapshot
+): Promise<void> {
+  track.pending.delete(gameKey)
 
   // An early-out, NOT a correctness guard: the identical check runs after the
   // read, which is the one that decides. This exists so a timer that is already
@@ -229,9 +224,9 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
   // restore below would otherwise overwrite (CodeRabbit on #1133). Also what
   // the evidence is restored with, so a session that turns out not to be over
   // keeps every name it watched.
-  const exeNames = getWatchedExeNames(gameKey, [
+  const exeNames = getWatchedExeNames(track, gameKey, [
     ...armed.exeNames,
-    ...(gamesSeenRunning.get(gameKey)?.exeNames ?? [])
+    ...(track.evidence.get(gameKey)?.exeNames ?? [])
   ])
   const evidence: GameSessionEvidence = { since: armed.seenRunningSince, exeNames }
 
@@ -239,18 +234,17 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
   // a read that told us nothing.
   //
   // Putting the evidence back is what makes that a skip rather than a permanent
-  // opt-out (CodeRabbit on #826): arming consumed the `gamesSeenRunning` entry,
-  // so without this the next scan, which still finds the game absent, gets
-  // `false` from the delete and never arms again. One transient tasklist
-  // failure at the wrong moment would disable auto-close for the rest of the
-  // session.
+  // opt-out (CodeRabbit on #826): arming consumed the evidence entry, so
+  // without this the next scan, which still finds the game absent, gets `false`
+  // from the delete and never arms again. One transient tasklist failure at the
+  // wrong moment would disable auto-close for the rest of the session.
   if (!succeeded) {
     // ...but only if nothing superseded this session while we were looking. A
     // launch registered during the read cleared the marker on purpose, and
     // putting it back would resurrect the previous session's evidence for a
     // later scan to arm on (CodeRabbit on #826).
     if (isSameArming(gameKey, armed)) {
-      gamesSeenRunning.set(gameKey, evidence)
+      track.evidence.set(gameKey, evidence)
     }
     return
   }
@@ -264,7 +258,7 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
   // launch the old session's clock, so MIN_SESSION_MS would already be met.
   if (isAnyRunning(exeNames, processNames)) {
     if (isSameArming(gameKey, armed)) {
-      gamesSeenRunning.set(gameKey, evidence)
+      track.evidence.set(gameKey, evidence)
     }
     return
   }
@@ -287,7 +281,69 @@ async function runAutoClose(gameKey: string, armed: ArmedSnapshot): Promise<void
 
   // Failures propagate to the scheduler's catch, which is the single place
   // auto-close reports a problem. Handling it twice would log it twice.
-  await killLaunchedApps(gameKey, { companionTargets: armed.companionTargets })
+  await armed.close.run()
+}
+
+/** One track's half of the observation: whether its session goes on, or has ended. */
+function observeSession(track: AutoCloseTrack, gameKey: string, processNames: Set<string>): void {
+  const seen = track.evidence.get(gameKey)
+  const sessionNames = getSessionExeNames(track, gameKey)
+  // Nothing followed so far and nothing to follow for this profile.
+  if (sessionNames === undefined && !track.applies(gameKey)) {
+    return
+  }
+  const exeNames = getWatchedExeNames(track, gameKey, sessionNames)
+  if (exeNames.size === 0) {
+    return
+  }
+
+  if (isAnyRunning(exeNames, processNames)) {
+    // First read of a streak starts its clock; later ones leave it alone, so
+    // the value is how long the game has been up rather than how long ago the
+    // last scan was. The names are refreshed on every read, which is how a
+    // name configured mid-session joins the session.
+    track.evidence.set(gameKey, { since: seen?.since ?? performance.now(), exeNames })
+    cancelPendingAutoClose(track, gameKey)
+    return
+  }
+
+  // Absent, and we saw it running. `delete` returning true IS the "arm once"
+  // guarantee: it consumes the evidence, so the next scan, which still finds
+  // the game gone, gets false and does not push the window out again. A
+  // separate `!track.pending.has(...)` check would look like the guard
+  // doing that work and never once decide anything.
+  if (seen !== undefined) {
+    track.evidence.delete(gameKey)
+
+    // Seen, but never for long enough to have been a session: a launcher stub
+    // that flickered through a scan or two and handed off to its child. The
+    // streak is consumed either way, so this cannot arm later on the strength
+    // of it.
+    if (performance.now() - seen.since < MIN_SESSION_MS) {
+      return
+    }
+
+    // `exeNames`, not `seen.exeNames`: a name configured since the last read
+    // was just checked for and found absent too, so it is part of what ended.
+    const armed = captureArming(track, gameKey, { since: seen.since, exeNames })
+    if (armed === undefined) {
+      return
+    }
+    track.pending.set(gameKey, {
+      armed,
+      deadline: performance.now() + AUTO_CLOSE_GRACE_MS,
+      timer: setTimeout(() => {
+        // Caught here rather than left to `void`: a rejection from the read
+        // or the kill would otherwise surface as an unhandled rejection with
+        // no indication which game it came from.
+        runAutoClose(track, gameKey, armed).catch((err: unknown) => {
+          const detail = err instanceof Error ? err.message : String(err)
+          console.error(`Auto-close failed for ${gameKey}:`, err)
+          writeAppErrorLog('autoClose', `[${gameKey}] Auto-close failed: ${detail}`)
+        })
+      }, AUTO_CLOSE_GRACE_MS)
+    })
+  }
 }
 
 /**
@@ -311,8 +367,10 @@ export const observeProcessScan: ProcessScanObserver = ({
     if (!isAutoCloseArmed(gameKey)) {
       // Disarming mid-window cancels the close rather than letting a timer the
       // user just turned off go off anyway.
-      cancelPendingAutoClose(gameKey)
-      gamesSeenRunning.delete(gameKey)
+      AUTO_CLOSE_TRACKS.forEach((track) => {
+        cancelPendingAutoClose(track, gameKey)
+        track.evidence.delete(gameKey)
+      })
       return
     }
 
@@ -336,67 +394,48 @@ export const observeProcessScan: ProcessScanObserver = ({
     // a `tasklist` spawn and drop everyone else's process-name cache on its way
     // to deciding nothing.
     if (isLaunchActiveForGame(gameKey)) {
-      cancelPendingAutoClose(gameKey)
+      AUTO_CLOSE_TRACKS.forEach((track) => cancelPendingAutoClose(track, gameKey))
       return
     }
 
-    const seen = gamesSeenRunning.get(gameKey)
-    const exeNames = getWatchedExeNames(gameKey, getSessionExeNames(gameKey))
-    if (exeNames.size === 0) {
-      return
-    }
-
-    if (isAnyRunning(exeNames, processNames)) {
-      // First read of a streak starts its clock; later ones leave it alone, so
-      // the value is how long the game has been up rather than how long ago the
-      // last scan was. The names are refreshed on every read, which is how a
-      // name configured mid-session joins the session.
-      gamesSeenRunning.set(gameKey, { since: seen?.since ?? performance.now(), exeNames })
-      cancelPendingAutoClose(gameKey)
-      return
-    }
-
-    // Absent, and we saw it running. `delete` returning true IS the "arm once"
-    // guarantee: it consumes the evidence, so the next scan, which still finds
-    // the game gone, gets false and does not push the window out again. A
-    // separate `!pendingAutoCloses.has(...)` check would look like the guard
-    // doing that work and never once decide anything.
-    if (seen !== undefined) {
-      gamesSeenRunning.delete(gameKey)
-
-      // Seen, but never for long enough to have been a session: a launcher stub
-      // that flickered through a scan or two and handed off to its child. The
-      // streak is consumed either way, so this cannot arm later on the strength
-      // of it.
-      if (performance.now() - seen.since < MIN_SESSION_MS) {
-        return
-      }
-
-      // `exeNames`, not `seen.exeNames`: a name configured since the last read
-      // was just checked for and found absent too, so it is part of what ended.
-      const armed = captureArming(gameKey, { since: seen.since, exeNames })
-      pendingAutoCloses.set(gameKey, {
-        armed,
-        deadline: performance.now() + AUTO_CLOSE_GRACE_MS,
-        timer: setTimeout(() => {
-          // Caught here rather than left to `void`: a rejection from the read
-          // or the kill would otherwise surface as an unhandled rejection with
-          // no indication which game it came from.
-          runAutoClose(gameKey, armed).catch((err: unknown) => {
-            const detail = err instanceof Error ? err.message : String(err)
-            console.error(`Auto-close failed for ${gameKey}:`, err)
-            writeAppErrorLog('autoClose', `[${gameKey}] Auto-close failed: ${detail}`)
-          })
-        }, AUTO_CLOSE_GRACE_MS)
-      })
-    }
+    AUTO_CLOSE_TRACKS.forEach((track) => observeSession(track, gameKey, processNames))
   })
+}
+
+/** One track's session and pending close, for the debug snapshot. */
+function describeTrack(track: AutoCloseTrack, gameKey: string, now: number) {
+  const pending = track.pending.get(gameKey)
+  const seen = track.evidence.get(gameKey)
+  const sessionNames = getSessionExeNames(track, gameKey)
+  return {
+    // What the observer looks for, the session's names included (#874). Empty
+    // when this track has nothing to do for the profile.
+    watchedExeNames:
+      sessionNames !== undefined || track.applies(gameKey)
+        ? Array.from(getWatchedExeNames(track, gameKey, sessionNames))
+        : [],
+    seenRunningForMs: seen === undefined ? undefined : now - seen.since,
+    pendingClose: pending && {
+      firesInMs: Math.max(0, pending.deadline - now),
+      armedProfileId: pending.armed.profileId,
+      armedExeNames: Array.from(pending.armed.exeNames),
+      armedLaunchGeneration: pending.armed.launchGeneration,
+      // The configured apps the close will look for, resolved when it armed
+      // (#827).
+      armedCloseTargets: pending.armed.close.targets,
+      // False means the timer will fire and then do nothing (`isSameArming`).
+      stillSameArming: isSameArming(gameKey, pending.armed)
+    }
+  }
 }
 
 /**
  * Auto-close's decision inputs per configured game, for the debug snapshot
  * (#867). Read-only: it evaluates the same predicates the observer does but
  * arms, cancels and consumes nothing.
+ *
+ * The launcher track's fields stay where they were before there were two, so a
+ * snapshot reads the same as one from an older version.
  */
 export function describeAutoClose(now = performance.now()) {
   const gameKeys = new Set([
@@ -404,32 +443,13 @@ export function describeAutoClose(now = performance.now()) {
     ...Object.keys(getStoredStringRecord('gamePaths'))
   ])
 
-  return Array.from(gameKeys, (gameKey) => {
-    const pending = pendingAutoCloses.get(gameKey)
-    const seen = gamesSeenRunning.get(gameKey)
-    return {
-      gameKey,
-      armed: isAutoCloseArmed(gameKey),
-      contestedExeName: hasContestedExeName(gameKey),
-      // What the observer looks for, the session's names included (#874).
-      watchedExeNames: Array.from(getWatchedExeNames(gameKey, getSessionExeNames(gameKey))),
-      seenRunningForMs: seen === undefined ? undefined : now - seen.since,
-      pendingClose: pending && {
-        firesInMs: Math.max(0, pending.deadline - now),
-        armedProfileId: pending.armed.profileId,
-        armedExeNames: Array.from(pending.armed.exeNames),
-        armedLaunchGeneration: pending.armed.launchGeneration,
-        // The configured companions the close will look for, resolved when it
-        // armed (#827). Only those found running are closed, along with what
-        // SimLauncher launched for this game, which is read when it fires.
-        armedCloseTargets: Array.from(pending.armed.companionTargets.values(), (target) =>
-          target.scope === 'name' ? target.processName : target.appPath
-        ),
-        // False means the timer will fire and then do nothing (`isSameArming`).
-        stillSameArming: isSameArming(gameKey, pending.armed)
-      }
-    }
-  })
+  return Array.from(gameKeys, (gameKey) => ({
+    gameKey,
+    armed: isAutoCloseArmed(gameKey),
+    contestedExeName: hasContestedExeName(gameKey),
+    ...describeTrack(launcherTrack, gameKey, now),
+    gameTrack: describeTrack(gameTrack, gameKey, now)
+  }))
 }
 
 /**

@@ -11292,7 +11292,11 @@ describe('killProfileApps for an automatic close (#987)', () => {
         profiles: {
           acc: {
             activeProfileId: 'default',
-            profiles: [{ id: 'default', name: 'Default', trackedProcessPaths: ['acc.exe'] }]
+            // No utilities, spelled out: this file's mock reads a missing list as
+            // every app switched on, and ACC, which runs here, would hold App2.
+            profiles: [
+              { id: 'default', name: 'Default', utilities: [], trackedProcessPaths: ['acc.exe'] }
+            ]
           }
         }
       }

@@ -1,4 +1,3 @@
-import type { ChildProcess } from 'child_process'
 import path from 'path'
 
 import {
@@ -10,7 +9,7 @@ import {
 } from '../profiles'
 import { getCompanionName } from '../launchEntryNames'
 import { getStoredBoolean, getStoredStringRecord } from '../store'
-import { getExeName, isValidExePath, normalizePathForComparison, pathsEqual, wait } from '../utils'
+import { getExeName, isValidExePath, normalizePathForComparison, pathsEqual } from '../utils'
 
 import {
   abortActiveLaunches,
@@ -24,14 +23,20 @@ import {
   getUnclosedProcessKey
 } from './state'
 import { isHandoffProfileTracked } from './closeAppsAvailability'
-import { notifyCloseAppsRequested } from './closeAppsSignal'
+import { beginClose, notifyCloseAppsRequested } from './closeAppsSignal'
+import { closeTargets, type CloseTarget } from './closeTargets'
 import {
   createLaunchedGameGuard,
   getConfiguredGameExePaths,
   getConfiguredSecondaryMatcher
 } from './gameIdentity'
+import { getLiveGameKeys } from './liveGames'
 import { publishRunningApps } from './running'
-import { invalidateProcessNameCache, readRunningProcessNames } from './tasklist'
+import {
+  invalidateProcessNameCache,
+  readRunningProcessNames,
+  type RunningProcessNamesResult
+} from './tasklist'
 import type {
   KillAttemptResult,
   KillFailure,
@@ -41,15 +46,12 @@ import type {
   ProfileLaunchEntry
 } from './types'
 import {
-  GRACEFUL_CLOSE_WINDOW_MS,
   type ConfiguredPathState,
   findProcessIdsByExecutablePath,
-  hasChildExited,
   isFullExePath,
   isPathScopedExe,
   killProcessByImageName,
   killProcessTree,
-  requestGracefulClose,
   resolveConfiguredPathStates
 } from './win32KillUtils'
 
@@ -60,6 +62,16 @@ import {
 // need an entry here.
 const UTILITY_COMPANION_PROCESS_NAMES: Record<string, string[]> = {
   garage61: ['Garage61 telemetry agent.exe']
+}
+
+/** The background agents a utility starts under another name, never one that is a game. */
+function getUtilityAgents(
+  utilityKey: string,
+  isConfiguredSecondary: (processPath: string) => boolean
+): { processName: string; appPath: string }[] {
+  return (UTILITY_COMPANION_PROCESS_NAMES[utilityKey] ?? [])
+    .map((agentName) => ({ processName: agentName.toLowerCase(), appPath: agentName }))
+    .filter(({ processName }) => !isConfiguredSecondary(processName))
 }
 
 function clearUnclosedProcess(
@@ -551,8 +563,14 @@ function resolveCompanionTargetGameKey(target: CompanionTarget): string | undefi
  * Exported for auto-close, which takes this resolution when it arms and hands
  * it back to `killLaunchedApps` 15 seconds later, so the close acts on the
  * session that ended rather than on the profile as edited since (#827).
+ *
+ * `includeUntracked` is for the opposite question, which apps to keep away from
+ * (`createHeldAppMatcher`), and never for a list of what to close.
  */
-export function getProfileCompanionTargets(gameKey?: string): Map<string, CompanionTarget> {
+export function getProfileCompanionTargets(
+  gameKey?: string,
+  { includeUntracked = false } = {}
+): Map<string, CompanionTarget> {
   const profiles = getStoredProfiles()
   const gamePaths = getStoredStringRecord('gamePaths')
   const appPaths = getStoredStringRecord('appPaths')
@@ -591,7 +609,7 @@ export function getProfileCompanionTargets(gameKey?: string): Map<string, Compan
     // this also stops the action being OFFERED for that profile. Gating here
     // rather than storing the toggle's effect is what lets turning tracking back
     // on restore the affordance with no relaunch (#591).
-    if (!isProcessTrackingEnabled(profile)) {
+    if (!includeUntracked && !isProcessTrackingEnabled(profile)) {
       return
     }
 
@@ -600,19 +618,15 @@ export function getProfileCompanionTargets(gameKey?: string): Map<string, Compan
     // rule: a `/IM` kill reaches every process with that image name, including
     // one a profile lists under "Secondary executables to watch", which is the
     // game (#932).
-    Object.entries(UTILITY_COMPANION_PROCESS_NAMES).forEach(([utilityKey, processNames]) => {
+    Object.keys(UTILITY_COMPANION_PROCESS_NAMES).forEach((utilityKey) => {
       if (isUtilityEnabled(profile, utilityKey)) {
-        processNames.forEach((processName) => {
-          const normalizedProcessName = processName.toLowerCase()
-          if (isConfiguredSecondary(normalizedProcessName)) {
-            return
-          }
+        getUtilityAgents(utilityKey, isConfiguredSecondary).forEach((agent) =>
           addOwner(
-            companionTargetNameKey(normalizedProcessName),
-            { processName: normalizedProcessName, appPath: processName, scope: 'name' },
+            companionTargetNameKey(agent.processName),
+            { ...agent, scope: 'name' },
             profileGameKey
           )
-        })
+        )
       }
     })
 
@@ -709,6 +723,66 @@ export function getProfileCompanionTargets(gameKey?: string): Map<string, Compan
   return companionTargets
 }
 
+type HeldAppMatcher = (target: { processName: string; appPath: string }) => boolean
+
+/**
+ * Which apps another game holds (#878): that game is running or starting, and
+ * its profile has the app switched on, or SimLauncher started the app for it. An
+ * automatic close leaves those alone, so the end of one game never takes an
+ * overlay from under the next.
+ *
+ * Only automatic closes ask. Close Apps is the user saying what to close.
+ */
+function createHeldAppMatcher(gameKey: string, read: RunningProcessNamesResult): HeldAppMatcher {
+  const otherLiveGames = getLiveGameKeys(read).filter((liveGameKey) => liveGameKey !== gameKey)
+  const heldApps = [
+    ...otherLiveGames.flatMap((liveGameKey) =>
+      Array.from(getProfileCompanionTargets(liveGameKey, { includeUntracked: true }).values())
+    ),
+    ...Array.from(runningProcesses.values())
+      .filter((appProcess) => otherLiveGames.includes(appProcess.gameKey))
+      .map(({ path: appPath }) => ({ processName: getExeName(appPath), appPath }))
+  ]
+  // Two paths are two apps, however alike their names. An agent known only by
+  // its image name closes, and is held, under that name wherever it runs.
+  return ({ processName, appPath }) =>
+    heldApps.some(
+      (held) =>
+        held.processName === processName &&
+        (!isPathScopedExe(held.appPath) ||
+          !isPathScopedExe(appPath) ||
+          pathsEqual(held.appPath, appPath))
+    )
+}
+
+/**
+ * Closes what of `targets` runs, politely first when that is on. An automatic
+ * close names its game, and then nothing another game holds is closed: judged on
+ * `read`, which chose the targets, and again after the polite request.
+ */
+function closeRunningTargets(
+  targets: CloseTarget[],
+  read: RunningProcessNamesResult,
+  automaticFor?: string
+): Promise<KillAttemptResult[]> {
+  const running = targets.filter((target) => read.processNames.has(target.processName))
+  const askFirst = getStoredBoolean('gracefulCloseEnabled')
+  if (automaticFor === undefined) {
+    return closeTargets(running, { askFirst })
+  }
+  const isHeld = createHeldAppMatcher(automaticFor, read)
+  return closeTargets(
+    running.filter((target) => !isHeld(target)),
+    {
+      askFirst,
+      findHeldNow: async () => {
+        invalidateProcessNameCache()
+        return createHeldAppMatcher(automaticFor, await readRunningProcessNames())
+      }
+    }
+  )
+}
+
 /**
  * Attach the stranded-consent-prompt count to a kill result (#809).
  *
@@ -728,71 +802,6 @@ function withStrandedConsentPrompts(result: KillResult, strandedPromptCount: num
   return strandedPromptCount > 0
     ? { ...result, strandedConsentPrompts: strandedPromptCount }
     : result
-}
-
-/**
- * The opt-in graceful phase (#659): ask everything we are about to close to
- * close itself, then wait once, then let the caller force-kill whatever is left.
- *
- * There is deliberately NO re-check of who survived. The force kill IS the
- * re-check: `taskkill` on a process that already exited reports `notFound`,
- * which the existing accounting already treats as closed rather than failed. A
- * separate survivor scan would add a TOCTOU window (exit between scan and kill)
- * and, if it used the name-scoped `readRunningProcessNames`, would answer wrong
- * for two same-named exes at different paths, which is the class #772 and #674
- * are about.
- *
- * NOT used by `killProfileApps`. A profile switch already contains close-then-
- * relaunch pairs today: identity is `{key, path}` (`ipc/launch.ts:31`) while
- * `appArgs` is global per slot key, so moving one exe between slots stops and
- * restarts it (`ipc/launch.ts:283-290`). Waiting politely for an app that is
- * about to be started again is latency spent on nothing, and it would put a new
- * timing phase into the handler #715 and #782 are about to restructure.
- */
-async function requestGracefulCloseForTargets(
-  trackedChildren: ChildProcess[],
-  pathTargets: { processName: string; appPath: string }[]
-): Promise<void> {
-  // Each path target is asked the moment ITS OWN lookup resolves, never after
-  // the slowest one. Every WMI query is bounded by WMI_LOOKUP_TIMEOUT_MS, so
-  // collecting all the results first left an already-discovered PID unsignalled
-  // for up to that long, and a number that stale may no longer mean the same
-  // process: if that companion exited on its own in the gap, Windows can hand
-  // its number to something we never launched, and `/T` would take that
-  // stranger's whole tree (Codex on #823). A raw PID carries no way to notice,
-  // so the only defence is to not hold it.
-  const askedByPath = await Promise.all(
-    pathTargets.map(async ({ processName, appPath }) => {
-      const { processIds } = await findProcessIdsByExecutablePath(processName, appPath)
-      if (processIds.length === 0) {
-        return false
-      }
-      await requestGracefulClose(processIds)
-      return true
-    })
-  )
-
-  // A tracked child is the one thing that may be held across the lookups, for
-  // the same reason: we keep the ChildProcess, not the number, so the wait buys
-  // fresher evidence instead of decaying it. The liveness check therefore sits
-  // HERE, after the lookups, and a child that died while they were in flight is
-  // dropped rather than signalled by a number it no longer owns.
-  const trackedPids = trackedChildren
-    .filter((child) => !hasChildExited(child))
-    .map((child) => child.pid)
-    .filter((pid): pid is number => typeof pid === 'number')
-
-  if (trackedPids.length > 0) {
-    await requestGracefulClose(trackedPids)
-  }
-
-  // Nothing answered, so there is nothing to wait for. Skipping the window here
-  // keeps "close with nothing running" instant even with the toggle on.
-  if (trackedPids.length === 0 && !askedByPath.some(Boolean)) {
-    return
-  }
-
-  await wait(GRACEFUL_CLOSE_WINDOW_MS)
 }
 
 /**
@@ -840,6 +849,8 @@ export interface KillLaunchedAppsOptions {
    * which cancels the close before it gets here.
    */
   companionTargets?: ReadonlyMap<string, CompanionTarget>
+  /** Nobody pressed anything: leave alone what another game holds (#878). */
+  automatic?: boolean
 }
 
 export async function killLaunchedApps(
@@ -889,31 +900,30 @@ export async function killLaunchedApps(
   // nothing holding the game. Held until every leftover is registered as
   // unclosed, see holdGamesDuringClose (#976).
   const releaseHeldGames = holdGamesDuringClose(getLaunchedGameKeys(gameKey))
-  try {
-    return await closeLaunchedApps(gameKey, strandedPromptCount, releaseHeldGames, options)
-  } finally {
+  const endClose = beginClose(gameKey)
+  const onClosed = () => {
     releaseHeldGames()
+    endClose()
+  }
+  try {
+    return await closeLaunchedApps(gameKey, strandedPromptCount, onClosed, options)
+  } finally {
+    onClosed()
   }
 }
 
 async function closeLaunchedApps(
   gameKey: string | undefined,
   strandedPromptCount: number,
-  releaseHeldGames: () => void,
+  onClosed: () => void,
   options: KillLaunchedAppsOptions
 ): Promise<KillResult> {
-  const { processNames } = await readRunningProcessNames()
+  const read = await readRunningProcessNames()
   const isGameProcess = createLaunchedGameGuard()
   const companionTargets = options.companionTargets
     ? withoutRuledOutTargets(options.companionTargets)
     : getProfileCompanionTargets(gameKey)
-  // Thunks, not promises. A `killProcessTree(...)` expression starts the kill
-  // the moment it is evaluated, so building the list eagerly would force-kill
-  // everything before the graceful phase below ever ran (#659). Nothing starts
-  // until these are called.
-  const killTasks: (() => Promise<KillAttemptResult>)[] = []
-  const gracefulChildren: ChildProcess[] = []
-  const gracefulPathTargets: { processName: string; appPath: string }[] = []
+  const targets: CloseTarget[] = []
 
   runningProcesses.forEach((appProcess, runningKey) => {
     const { process: child, path: appPath } = appProcess
@@ -936,50 +946,33 @@ async function closeLaunchedApps(
     companionTargets.delete(companionTargetPathKey(appPath))
     companionTargets.delete(companionTargetNameKey(processName))
 
-    if (processNames.has(processName)) {
-      suppressProcessNameMismatchWarning(appPath)
-      gracefulChildren.push(child)
-      killTasks.push(() => killProcessTree(child, appPath, appProcess.gameKey))
+    if (read.processNames.has(processName)) {
+      targets.push({ processName, appPath, child, gameKey: appProcess.gameKey })
     } else {
       runningProcesses.delete(runningKey)
     }
   })
 
   companionTargets.forEach((target) => {
-    if (processNames.has(target.processName)) {
-      // Only a full path can be asked to close politely. A bare-name target
-      // would have to go through `/IM`, which is not path-scoped, and asking
-      // every same-named process to close would break the same guarantee the
-      // force kill upholds.
-      if (isFullExePath(target.appPath)) {
-        gracefulPathTargets.push({ processName: target.processName, appPath: target.appPath })
-      }
-      killTasks.push(() =>
-        killProcessByImageName(
-          target.processName,
-          target.appPath,
-          resolveCompanionTargetGameKey(target)
-        )
-      )
-    }
+    targets.push({
+      processName: target.processName,
+      appPath: target.appPath,
+      gameKey: resolveCompanionTargetGameKey(target)
+    })
   })
 
-  // Ask first, then force. Only ever from here: `killProfileApps` (the profile
-  // switch) deliberately does not opt in, see requestGracefulCloseForTargets.
-  if (getStoredBoolean('gracefulCloseEnabled')) {
-    await requestGracefulCloseForTargets(gracefulChildren, gracefulPathTargets)
-  }
-
   const result = await finalizeKillAttempts(
-    await Promise.all(killTasks.map((startKill) => startKill())),
+    await closeRunningTargets(targets, read, options.automatic ? gameKey : undefined),
     gameKey
   )
   // Released BEFORE the publish (Codex P2 on #985): by now every leftover is
   // registered as unclosed and keeps its game launched on its own, so the hold
   // has nothing left to cover, and a snapshot taken under it would keep a
   // tracked app Close Apps never targets (a bare-name secondary) on the row
-  // until the next scan. The caller's `finally` releases on the error path.
-  releaseHeldGames()
+  // until the next scan. The close is over for the watcher as well, and the
+  // publish's own scan is what starts a race it kept waiting (#987). The
+  // caller's `finally` does both on the error path.
+  onClosed()
   await publishRunningApps('kill')
   return withStrandedConsentPrompts(result, strandedPromptCount)
 }
@@ -1132,7 +1125,46 @@ export function getClosableLaunchedAppGameKeys(
 }
 
 /**
- * Stops the apps a profile switch is leaving behind.
+ * Closes the apps that wait for the game once it has ended (#987), the way
+ * auto-close ends the launcher's session: politely first when that is on, and
+ * never a game, nor an app another game holds. By path throughout, so of two
+ * same-named apps each one closes.
+ */
+async function closeAppsAfterGame(
+  gameKey: string,
+  entries: ProfileLaunchEntry[]
+): Promise<KillAttemptResult[]> {
+  const read = await readRunningProcessNames()
+  const isGameProcess = createLaunchedGameGuard()
+  const isConfiguredSecondary = getConfiguredSecondaryMatcher()
+  // By path, or an agent's name, so an exe two slots share closes once.
+  const targets = new Map<string, CloseTarget>()
+
+  entries.forEach(({ path: appPath }) => {
+    const recorded = runningProcesses.get(normalizePathForComparison(appPath))
+    if (!isGameProcess({ isGame: recorded?.isGame === true, path: appPath })) {
+      targets.set(companionTargetPathKey(appPath), {
+        processName: getExeName(appPath),
+        appPath,
+        child: recorded?.gameKey === gameKey ? recorded.process : undefined,
+        gameKey
+      })
+    }
+  })
+  const closedByPath = Array.from(targets.values(), (target) => target.processName)
+  entries
+    .flatMap((entry) => getUtilityAgents(entry.key, isConfiguredSecondary))
+    .filter((agent) => !closedByPath.includes(agent.processName))
+    .forEach((agent) =>
+      targets.set(companionTargetNameKey(agent.processName), { ...agent, gameKey })
+    )
+
+  return closeRunningTargets(Array.from(targets.values()), read, gameKey)
+}
+
+/**
+ * Stops the apps a profile switch is leaving behind, or, when `automatic`, the
+ * apps that wait for the game once it has ended (#987).
  *
  * Takes ENTRIES rather than paths, and that is load-bearing rather than
  * cosmetic. The kill itself only ever needs paths: two slots pointing at one exe
@@ -1226,6 +1258,21 @@ export async function killProfileApps(
     gameKey,
     (handoff) => handoff.appKey !== undefined && keysBeingKilled.has(handoff.appKey)
   )
+
+  if (options?.automatic) {
+    // For the watcher, as in killLaunchedApps. A switch needs no mark: it holds
+    // the launch lock, and a race waits for that anyway.
+    const endClose = beginClose(gameKey)
+    try {
+      const attempts = await closeAppsAfterGame(gameKey, entriesToKill)
+      const result = await finalizeKillAttempts(attempts, gameKey)
+      endClose()
+      await publishRunningApps('kill')
+      return withStrandedConsentPrompts(result, strandedPromptCount)
+    } finally {
+      endClose()
+    }
+  }
 
   const { processNames } = await readRunningProcessNames()
 
