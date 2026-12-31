@@ -74,6 +74,8 @@ test('preload declarations stay aligned with exposed Electron APIs', () => {
   assert.ok(exposedApiNames.has('getLaunchState'))
   assert.ok(exposedApiNames.has('onLaunchStateChanged'))
   assert.ok(exposedApiNames.has('releaseProfileSwitch'))
+  // The game watcher's launch result, pushed with no call waiting for it (#987).
+  assert.ok(exposedApiNames.has('onGameWatcherLaunchResult'))
 })
 
 // A push channel has no handler for the test above to pair it with, so a rename
@@ -87,6 +89,8 @@ test('the launch state push channel is the one main sends on', () => {
 
   assert.ok(/ipcRenderer\.on\(\s*'launch-state-changed'/.test(preload))
   assert.ok(mainSource.includes("'launch-state-changed'"))
+  assert.ok(/ipcRenderer\.on\(\s*'game-watcher-launch-result'/.test(preload))
+  assert.ok(mainSource.includes("'game-watcher-launch-result'"))
 })
 
 test('renderer wrapper exports are called outside their wrapper modules', () => {

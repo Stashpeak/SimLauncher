@@ -1,4 +1,11 @@
 export { AUTO_CLOSE_GRACE_MS, initAutoClose } from './processes/autoClose'
+export { getCloseAppsEpoch } from './processes/closeAppsSignal'
+export {
+  GAME_WATCHER_LAUNCH_RESULT_CHANNEL,
+  armLaunchWatcher,
+  initGameWatcher,
+  isGameWatcherInSession
+} from './processes/gameWatcher'
 export { killLaunchedApps, killProfileApps } from './processes/kill'
 export { getMainLaunchState, initLaunchState } from './processes/launchState'
 export {

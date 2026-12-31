@@ -1,6 +1,7 @@
 import inspector from 'inspector'
 
 import { describeAutoClose } from './processes/autoClose'
+import { describeGameWatchers } from './processes/gameWatcher'
 import { describePathResolution } from './processes/pathResolution'
 import { describeRunningAppsMonitor } from './processes/running'
 import { describeLaunchGate } from './processes/spawn'
@@ -74,6 +75,7 @@ export function buildDebugState() {
     launchGate: describeLaunchGate(),
     processState: describeProcessState(),
     autoClose: describeAutoClose(),
+    gameWatchers: describeGameWatchers(),
     runningApps: describeRunningAppsMonitor(),
     pathResolution: describePathResolution(),
     effectiveProfiles: describeEffectiveProfiles()

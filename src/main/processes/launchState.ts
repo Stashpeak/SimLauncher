@@ -68,7 +68,8 @@ export function noteLaunchStateChanged(): void {
  * `state.ts` after every write to its registry; a write that leaves the
  * answer unchanged (a stale unregister) is not a change and pushes nothing.
  *
- * `origin` is always `'user'` until #987's watcher starts launches of its own.
+ * `origin` is `'watcher'` for the short launch the game watcher runs once the
+ * game's own process appears (#987), `'user'` for everything else.
  */
 export function setLaunchingGame(gameKey: string | null, origin: LaunchOrigin = 'user'): void {
   const nextOrigin = gameKey === null ? null : origin
@@ -119,8 +120,8 @@ export function setSwitchingGames(gameKeys: Iterable<string>): void {
 }
 
 /**
- * Sets or clears a game's watcher state. Nothing calls it until #987's
- * watcher PR; it exists now so the IPC contract changes shape once.
+ * Sets or clears a game's watcher state, mirrored from `gameWatcher.ts` on
+ * every phase change and every disarm (#987).
  */
 export function setWatcherState(gameKey: string, value: WatcherState | null): void {
   const current = watchers.get(gameKey)
@@ -132,4 +133,13 @@ export function setWatcherState(gameKey: string, value: WatcherState | null): vo
     watchers.set(gameKey, { ...value })
   }
   noteLaunchStateChanged()
+}
+
+/**
+ * Whether any game's watcher is armed. The running-apps poll keeps its fast
+ * cadence while one is, so the start of a race is seen within about two
+ * seconds rather than twelve (#987).
+ */
+export function hasArmedGameWatchers(): boolean {
+  return watchers.size > 0
 }

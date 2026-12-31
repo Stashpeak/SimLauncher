@@ -23,6 +23,7 @@ import {
   unclosedProcesses,
   getUnclosedProcessKey
 } from './state'
+import { notifyCloseAppsRequested } from './closeAppsSignal'
 import {
   createLaunchedGameGuard,
   getConfiguredGameExePaths,
@@ -859,6 +860,9 @@ export async function killLaunchedApps(
   gameKey?: string,
   options: KillLaunchedAppsOptions = {}
 ): Promise<KillResult> {
+  // First, before any await: the game watcher ends a wait Launch armed, and
+  // during a race it stops itself from starting again what this closes (#987).
+  notifyCloseAppsRequested(gameKey)
   // Cancel any in-flight launchProfileApps sequence for this gameKey (or all
   // of them, for the gameKey-less tray/global kill) before touching the
   // process list — otherwise the launch loop can spawn its next queued app

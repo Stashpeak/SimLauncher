@@ -231,6 +231,21 @@ export interface LaunchResult {
    * `launchProfileApps`, and mirrored by the renderer's launch lock (#875).
    */
   settleRemainingMs?: number
+  /**
+   * Launch armed the game watcher: the profile's apps that wait for the game
+   * start once its own process appears (#987). Set by `launch-profile` only.
+   */
+  waiting?: boolean
+}
+
+/**
+ * The result of the short launch the game watcher runs once the game's own
+ * process appears, pushed because no renderer call is waiting for it (#987).
+ * Shaped like Launch's reply, so the row can show the same toast.
+ */
+export interface GameWatcherLaunchResult {
+  gameKey: string
+  result: LaunchResult
 }
 
 /**
@@ -420,6 +435,8 @@ export interface ElectronAPI {
   getLaunchState: () => Promise<MainLaunchState>
   /** Every change to main's launch state, each with a newer `revision` (#987). */
   onLaunchStateChanged: (cb: (state: MainLaunchState) => void) => Unsubscribe
+  /** Each start of the apps that wait for the game, by the game watcher (#987). */
+  onGameWatcherLaunchResult: (cb: (payload: GameWatcherLaunchResult) => void) => Unsubscribe
   onUpdateAvailable: (cb: (info: UpdateInfo) => void) => Unsubscribe
   onUpdateDownloaded: (cb: (info: UpdateInfo) => void) => Unsubscribe
   onUpdateReadyWhileDirty: (cb: (info: UpdateInfo) => void) => Unsubscribe

@@ -1103,7 +1103,9 @@ describe('a switch protects the active profile from its registration (#1178)', (
       }
       return { success: true, closedPaths: [APP_PATHS.customapp1], failures: [] }
     },
-    launchProfileApps: async () => ({ success: true, launchedCount: 1 })
+    launchProfileApps: async () => ({ success: true, launchedCount: 1 }),
+    // No race runs, so the plan leaves out apps that wait for the game (#987).
+    isGameWatcherInSession: () => false
   })
 
   const ORIGINAL = profileSet('orig', {

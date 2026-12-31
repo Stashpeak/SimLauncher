@@ -181,7 +181,12 @@ beforeEach(() => {
   unknownPaths.clear()
 })
 
+// Monitors a test started and must stop: an unstopped poll keeps rescheduling
+// into the next test (the #1159 leak #1170 fixed in processes.test.ts).
+const monitorStops: (() => void)[] = []
+
 afterEach(() => {
+  monitorStops.splice(0).forEach((stop) => stop())
   vi.useRealTimers()
 })
 
@@ -350,6 +355,27 @@ test('tracked processes keep the poll fast even while hidden and idle (#672)', a
 
   // The recomputed cadence is FAST: a scan now fires within a FAST interval.
   const reads = readRunningProcessNamesMock.mock.calls.length
+  await vi.advanceTimersByTimeAsync(FAST_SCAN_MS)
+  expect(readRunningProcessNamesMock.mock.calls.length).toBeGreaterThan(reads)
+})
+
+test('an armed watcher keeps the poll at the fast cadence (#987)', async () => {
+  const { runningModule } = await loadRunningModule()
+  const webContents = await startMonitorHidden(runningModule)
+  monitorStops.push(() => runningModule.unsubscribeRunningApps(webContents as never))
+  const launchState = await import('../../src/main/processes/launchState')
+
+  // Control: hidden and idle, the poll has backed off.
+  let reads = readRunningProcessNamesMock.mock.calls.length
+  await vi.advanceTimersByTimeAsync(FAST_SCAN_MS)
+  expect(readRunningProcessNamesMock.mock.calls.length).toBe(reads)
+
+  // A watcher waiting for a race sees it only through these scans.
+  launchState.setWatcherState('ac', { origin: 'launch', phase: 'waiting' })
+  // Drain the pending SLOW interval so the cadence is recomputed with it armed.
+  await vi.advanceTimersByTimeAsync(SLOW_SCAN_MS)
+
+  reads = readRunningProcessNamesMock.mock.calls.length
   await vi.advanceTimersByTimeAsync(FAST_SCAN_MS)
   expect(readRunningProcessNamesMock.mock.calls.length).toBeGreaterThan(reads)
 })

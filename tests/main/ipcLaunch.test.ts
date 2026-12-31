@@ -28,6 +28,16 @@ const isAnyLaunchActive = vi.fn(() => false)
 const getLaunchSettleRefusal = vi.fn((): string | undefined => undefined)
 const getLaunchSettleRemainingMs = vi.fn(() => 0)
 const getMainLaunchState = vi.fn()
+// The game watcher (#987). Its own behaviour is pinned in gameWatcher.test.ts;
+// here it only has to answer, so the launch flow around it can be checked.
+const armLaunchWatcher = vi.fn()
+const isGameWatcherInSession = vi.fn(() => false)
+const invalidateProcessNameCache = vi.fn()
+const getActiveProfileForGame = vi.fn()
+const hasGameRunningUtilities = vi.fn(() => false)
+// Close Apps' epoch as the launch flow reads it. A test models a Close Apps
+// click by bumping it; the real signal is pinned in processes.test.ts.
+let closeAppsEpoch = 0
 
 const GAME_ENTRY = { key: 'iracing', path: 'C:/Games/iRacingUI.exe' }
 const SIMHUB_ENTRY = { key: 'simhub', path: 'C:/Tools/SimHub.exe' }
@@ -124,7 +134,11 @@ async function loadLaunchHandlers() {
     releaseProfileSwitch: switchClaimModule.releaseProfileSwitch,
     // Real, so Launch is refused by the claim a test actually holds (#840).
     getProfileSwitchLaunchRefusal: switchClaimModule.getProfileSwitchLaunchRefusal,
-    beginProfileSwitch: switchClaimModule.beginProfileSwitch
+    beginProfileSwitch: switchClaimModule.beginProfileSwitch,
+    armLaunchWatcher,
+    isGameWatcherInSession,
+    invalidateProcessNameCache,
+    getCloseAppsEpoch: () => closeAppsEpoch
   }
   vi.doMock('../processes', () => processesMock)
   vi.doMock('/src/main/processes.ts', () => processesMock)
@@ -138,6 +152,8 @@ async function loadLaunchHandlers() {
     buildNamedProfileLaunchEntries,
     getNamedProfileLeavingKeys,
     hasStoredNamedProfile,
+    getActiveProfileForGame,
+    hasGameRunningUtilities,
     getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
       `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`
   }
@@ -202,6 +218,7 @@ beforeEach(() => {
   collidingPaths.clear()
   missingExeNames.clear()
   for (const key of Object.keys(appNames)) delete appNames[key]
+  closeAppsEpoch = 0
   isAnyLaunchActive.mockReturnValue(false)
   getLaunchSettleRefusal.mockReturnValue(undefined)
   getLaunchSettleRemainingMs.mockReturnValue(0)
@@ -209,6 +226,10 @@ beforeEach(() => {
   hasStoredNamedProfile.mockReturnValue(true)
   readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
   launchProfileApps.mockResolvedValue({ success: true, launchedCount: 1, skippedCount: 0 })
+  armLaunchWatcher.mockReturnValue({ armed: true })
+  isGameWatcherInSession.mockReturnValue(false)
+  getActiveProfileForGame.mockReturnValue(undefined)
+  hasGameRunningUtilities.mockReturnValue(false)
   // Closes every entry it is given, as the kill does when each runs at its own
   // image name (#879 names only what the kill closed).
   killProfileApps.mockImplementation(async (_gameKey: string, entries: { path: string }[]) => ({
@@ -1994,5 +2015,237 @@ describe('while a switch holds its claim on the game (#840)', () => {
     await handlers['launch-profile'](event, 'iracing')
 
     expect(launchProfileApps).toHaveBeenCalled()
+  })
+})
+
+describe('Launch with apps that wait for the game (#987)', () => {
+  const BASELINE = [{ name: 'iracingui.exe', processId: 5, sessionId: 1 }]
+  const BASELINE_READ = {
+    processNames: new Set(['iracingui.exe']),
+    processes: BASELINE,
+    succeeded: true
+  }
+  const BASELINE_FAILED =
+    'Could not read running processes, so the apps that wait for the game will not start. Use Launch again.'
+
+  // A profile whose Crew Chief waits for the game. The builder answers per
+  // phase the way profiles.ts does; that rule is pinned in profiles.test.ts.
+  function withWaitingApps(launchGroup = [GAME_ENTRY, SIMHUB_ENTRY]) {
+    getActiveProfileForGame.mockReturnValue({ id: 'race', name: 'Race' })
+    hasGameRunningUtilities.mockReturnValue(true)
+    buildActiveProfileLaunchEntries.mockImplementation((_gameKey: string, phase?: string) =>
+      phase === 'launch'
+        ? launchGroup
+        : phase === 'gameRunning'
+          ? [CREWCHIEF_ENTRY]
+          : [...launchGroup, CREWCHIEF_ENTRY]
+    )
+    readRunningProcessNames.mockResolvedValue(BASELINE_READ)
+  }
+
+  afterEach(() => {
+    buildActiveProfileLaunchEntries.mockReset()
+    buildNamedProfileLaunchEntries.mockReset()
+    readRunningProcessNames.mockReset()
+  })
+
+  test('launch-profile starts only the with-Launch group when once-running apps exist', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+
+    const result = await handlers['launch-profile'](event, 'iracing')
+
+    expect(launchProfileApps).toHaveBeenCalledTimes(1)
+    const [launchSender, gameKey, entries, options] = launchProfileApps.mock.calls[0]
+    expect([launchSender, gameKey, entries]).toEqual([
+      sender,
+      'iracing',
+      [GAME_ENTRY, SIMHUB_ENTRY]
+    ])
+    // Its own controller, registered before the baseline read, so Close Apps
+    // during the read has something to abort.
+    const controller = registerActiveLaunch.mock.results[0]!.value as AbortController
+    expect(options).toEqual({ controller })
+    expect(unregisterActiveLaunch).toHaveBeenCalledWith('iracing', controller)
+    // The baseline is read before anything starts, so a game this launch
+    // starts itself is a new instance to the watcher.
+    expect(invalidateProcessNameCache).toHaveBeenCalled()
+    expect(readRunningProcessNames.mock.invocationCallOrder[0]).toBeLessThan(
+      launchProfileApps.mock.invocationCallOrder[0]
+    )
+    expect(armLaunchWatcher).toHaveBeenCalledWith('iracing', BASELINE)
+    expect(result).toMatchObject({ success: true, waiting: true })
+  })
+
+  test('launch-profile with only once-running apps returns waiting', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps([])
+
+    const result = await handlers['launch-profile'](event, 'iracing')
+
+    expect(launchProfileApps).not.toHaveBeenCalled()
+    expect(armLaunchWatcher).toHaveBeenCalledWith('iracing', BASELINE)
+    expect(result).toMatchObject({
+      success: true,
+      waiting: true,
+      message: 'Waiting for the game.',
+      launchedCount: 0
+    })
+    const controller = registerActiveLaunch.mock.results[0]!.value as AbortController
+    expect(unregisterActiveLaunch).toHaveBeenCalledWith('iracing', controller)
+  })
+
+  test('a profile without once-running apps launches exactly as before', async () => {
+    const handlers = await loadLaunchHandlers()
+    getActiveProfileForGame.mockReturnValue({ id: 'race', name: 'Race' })
+    buildActiveProfileLaunchEntries.mockReturnValue([GAME_ENTRY, SIMHUB_ENTRY])
+
+    await handlers['launch-profile'](event, 'iracing')
+
+    expect(launchProfileApps.mock.calls).toEqual([[sender, 'iracing', [GAME_ENTRY, SIMHUB_ENTRY]]])
+    expect(readRunningProcessNames).not.toHaveBeenCalled()
+    expect(registerActiveLaunch).not.toHaveBeenCalled()
+    expect(armLaunchWatcher).not.toHaveBeenCalled()
+  })
+
+  test('relaunch-missing includes once-running entries only in a session', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    readRunningProcessNames.mockResolvedValue({ processNames: new Set(), succeeded: true })
+
+    await handlers['relaunch-missing-profile'](event, 'iracing')
+    expect(launchProfileApps.mock.calls[0][2]).toEqual([GAME_ENTRY, SIMHUB_ENTRY])
+
+    isGameWatcherInSession.mockReturnValue(true)
+    await handlers['relaunch-missing-profile'](event, 'iracing')
+    expect(launchProfileApps.mock.calls[1][2]).toEqual([GAME_ENTRY, SIMHUB_ENTRY, CREWCHIEF_ENTRY])
+  })
+
+  test('a failed baseline read at Launch refuses to arm and reports it', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(),
+      processes: [],
+      succeeded: false
+    })
+    launchProfileApps.mockResolvedValue({
+      success: true,
+      launchedCount: 2,
+      skippedCount: 0,
+      warning: 'One app asked for permission.'
+    })
+
+    const result = await handlers['launch-profile'](event, 'iracing')
+
+    // The with-Launch group still starts; only the wait is given up.
+    expect(launchProfileApps).toHaveBeenCalledTimes(1)
+    expect(armLaunchWatcher).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      success: true,
+      warning: `One app asked for permission. ${BASELINE_FAILED}`
+    })
+    expect(result).not.toHaveProperty('waiting')
+  })
+
+  test('a watcher that cannot arm says why, and the with-Launch group still starts', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    const warning = 'Turn on "Watch what\'s running" to start apps when the game is detected.'
+    armLaunchWatcher.mockReturnValue({ armed: false, reason: 'process tracking is off', warning })
+
+    const result = await handlers['launch-profile'](event, 'iracing')
+
+    expect(launchProfileApps).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ success: true, warning })
+
+    // With nothing to start now, the reason is the reply.
+    withWaitingApps([])
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: warning
+    })
+  })
+
+  // The renderer shows only `error` when a launch failed (CodeRabbit on #1189).
+  test('a failed launch says in its error why nothing will wait for the game', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    launchProfileApps.mockResolvedValue({
+      success: false,
+      error: 'Failed to launch SimHub.exe: spawn EACCES',
+      launchedCount: 1,
+      skippedCount: 0,
+      failedCount: 1
+    })
+    const warning = 'Turn on "Watch what\'s running" to start apps when the game is detected.'
+    armLaunchWatcher.mockReturnValue({ armed: false, reason: 'process tracking is off', warning })
+
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: `Failed to launch SimHub.exe: spawn EACCES. ${warning}`
+    })
+
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(),
+      processes: [],
+      succeeded: false
+    })
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: `Failed to launch SimHub.exe: spawn EACCES. ${BASELINE_FAILED}`
+    })
+  })
+
+  test('Close Apps during the baseline read leaves nothing waiting', async () => {
+    const handlers = await loadLaunchHandlers()
+    const { abortActiveLaunches } = await import('../../src/main/processes/state')
+    withWaitingApps([])
+    // What killLaunchedApps does first: tell the signal, then abort the launch.
+    readRunningProcessNames.mockImplementation(async () => {
+      closeAppsEpoch += 1
+      abortActiveLaunches('iracing')
+      return BASELINE_READ
+    })
+
+    const result = await handlers['launch-profile'](event, 'iracing')
+
+    expect(armLaunchWatcher).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ success: false, cancelled: true })
+  })
+
+  test('a Launch refused at the gate neither reads nor arms', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    isAnyLaunchActive.mockReturnValue(true)
+
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: 'Another profile is already launching.'
+    })
+    expect(registerActiveLaunch).not.toHaveBeenCalled()
+    expect(launchProfileApps).not.toHaveBeenCalled()
+    expect(armLaunchWatcher).not.toHaveBeenCalled()
+  })
+
+  test('a profile switch outside a race does not start the incoming waiting apps', async () => {
+    const handlers = await loadLaunchHandlers()
+    buildNamedProfileLaunchEntries.mockImplementation(
+      (_gameKey: string, profileId: string, phase?: string) =>
+        profileId === 'p-from' || phase === 'launch'
+          ? [GAME_ENTRY, SIMHUB_ENTRY]
+          : [GAME_ENTRY, SIMHUB_ENTRY, CREWCHIEF_ENTRY]
+    )
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(['iracingui.exe', 'simhub.exe']),
+      succeeded: true
+    })
+
+    const outside = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+    expect(counts(outside)).toEqual({ toStopCount: 0, toStartCount: 0 })
+
+    isGameWatcherInSession.mockReturnValue(true)
+    const inRace = await handlers['get-profile-switch-diff'](event, 'iracing', 'p-from', 'p-to')
+    expect(counts(inRace)).toEqual({ toStopCount: 0, toStartCount: 1 })
   })
 })

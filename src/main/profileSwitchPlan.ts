@@ -1,4 +1,5 @@
 import { PROFILE_SWITCH_CHANGED_MESSAGE } from '../shared/profileSwitch'
+import type { UtilityStartWhen } from '../shared/domain/profile'
 import { getLaunchEntryName } from './launchEntryNames'
 import {
   buildNamedProfileLaunchEntries,
@@ -7,6 +8,7 @@ import {
 } from './profiles'
 import {
   getPendingHandoffsForSlots,
+  isGameWatcherInSession,
   isLaunchAwaitingElevation,
   mayRunElevated,
   readRunningProcessNames,
@@ -35,7 +37,12 @@ export const PROFILE_SWITCH_CHANGED_ERROR = PROFILE_SWITCH_CHANGED_MESSAGE
  * starting it again would raise a second prompt (#873).
  */
 export interface ProfileSwitchPlan {
-  /** The incoming profile's companion entries, the game's own exe excluded. */
+  /**
+   * The incoming profile's companion entries the switch may start, the game's
+   * own exe excluded. Outside a race that leaves out the apps that wait for the
+   * game: they belong to the game watcher, which re-arms from the new profile
+   * (#987).
+   */
   incoming: ProfileLaunchEntry[]
   /** Leaving entries that are running now. The switch closes them. */
   close: ProfileLaunchEntry[]
@@ -129,12 +136,17 @@ export function isProfileSwitchConfirmed(
 }
 
 /**
- * A profile's companion entries for a switch. The game's own exe is left out:
- * a switch never closes or restarts the game, whatever either profile says.
+ * A profile's companion entries for a switch, optionally for one phase of a
+ * launch (#987). The game's own exe is left out: a switch never closes or
+ * restarts the game, whatever either profile says.
  */
-export function getSwitchEntries(gameKey: string, profileId: string): ProfileLaunchEntry[] {
+export function getSwitchEntries(
+  gameKey: string,
+  profileId: string,
+  phase?: UtilityStartWhen
+): ProfileLaunchEntry[] {
   const gamePath = getStoredStringRecord('gamePaths')[gameKey]
-  return buildNamedProfileLaunchEntries(gameKey, profileId).filter(
+  return buildNamedProfileLaunchEntries(gameKey, profileId, phase).filter(
     (entry) => !gamePath || !pathsEqual(entry.path, gamePath)
   )
 }
@@ -183,8 +195,14 @@ export async function planProfileSwitch(
   toProfileId: string
 ): Promise<ProfileSwitchPlan> {
   const outgoing = getSwitchEntries(gameKey, fromProfileId)
-  const incoming = getSwitchEntries(gameKey, toProfileId)
-  const incomingIds = new Set(incoming.map(getProfileLaunchEntryId))
+  // Every incoming entry decides what leaves, so an app both profiles share
+  // stays running. Only the start list leaves out the apps that wait for the
+  // game while no race runs (#987).
+  const incomingAll = getSwitchEntries(gameKey, toProfileId)
+  const incoming = isGameWatcherInSession(gameKey)
+    ? incomingAll
+    : getSwitchEntries(gameKey, toProfileId, 'launch')
+  const incomingIds = new Set(incomingAll.map(getProfileLaunchEntryId))
   const leaving = outgoing.filter((entry) => !incomingIds.has(getProfileLaunchEntryId(entry)))
   const leavingKeys = getNamedProfileLeavingKeys(gameKey, fromProfileId, toProfileId)
   // Read before the scan as well as after it. A prompt answered in between

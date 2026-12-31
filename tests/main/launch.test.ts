@@ -72,6 +72,10 @@ vi.mock('../../src/main/store', () => ({
 vi.mock('../../src/main/profiles', () => ({
   getNamedProfileLeavingKeys: () => [],
   hasStoredNamedProfile: () => true,
+  // No profile here has an app that waits for the game (#987), so Launch takes
+  // the path it always took; the two-phase flow is pinned in ipcLaunch.test.ts.
+  getActiveProfileForGame: () => undefined,
+  hasGameRunningUtilities: () => false,
   getProfileLaunchEntryId: (entry: { key: string; path: string }) =>
     `${entry.key} ${entry.path.toLowerCase().replace(/\\/g, '/')}`,
   buildActiveProfileLaunchEntries: (gameKey: string) =>
@@ -140,7 +144,12 @@ vi.mock('../../src/main/processes', async () => {
     armProfileSwitchBackstop: () => {},
     releaseProfileSwitch: () => {},
     getProfileSwitchLaunchRefusal: () => undefined,
-    beginProfileSwitch: () => () => {}
+    beginProfileSwitch: () => () => {},
+    // No game watcher is armed in these tests (#987).
+    isGameWatcherInSession: () => false,
+    armLaunchWatcher: vi.fn(),
+    getCloseAppsEpoch: () => 0,
+    invalidateProcessNameCache: vi.fn()
   }
 })
 

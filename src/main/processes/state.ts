@@ -1,5 +1,6 @@
 import path from 'path'
 
+import type { LaunchOrigin } from '../../shared/launchState'
 import { getExeName, normalizePathForComparison } from '../utils'
 
 import { setLaunchingGame } from './launchState'
@@ -86,8 +87,8 @@ const activeLaunchControllers = new Map<string, AbortController>()
  * every registration is preceded, with no await between, by a refusal while
  * any other controller is registered (#716).
  */
-function syncLaunchingGame(): void {
-  setLaunchingGame(activeLaunchControllers.keys().next().value ?? null)
+function syncLaunchingGame(origin?: LaunchOrigin): void {
+  setLaunchingGame(activeLaunchControllers.keys().next().value ?? null, origin)
 }
 
 /**
@@ -139,14 +140,26 @@ export function getLaunchGeneration(gameKey: string): number {
   return launchGenerations.get(gameKey) ?? 0
 }
 
-export function registerActiveLaunch(gameKey: string): AbortController {
+/**
+ * Registers `gameKey`'s launch sequence: the controller Close Apps aborts, a new
+ * launch generation, and main's launching game.
+ *
+ * `'watcher'` is the game watcher's short launch of the apps that wait for the
+ * game (#987). It starts companions for the session that is running, so it
+ * keeps that session's exit evidence (criterion 6): dropping it would let the
+ * game's next exit go unseen, and the companions it started would never close.
+ * It still takes a new generation, so a close armed before it stands down.
+ */
+export function registerActiveLaunch(gameKey: string, origin?: LaunchOrigin): AbortController {
   const controller = new AbortController()
   activeLaunchControllers.set(gameKey, controller)
   launchGenerations.set(gameKey, getLaunchGeneration(gameKey) + 1)
   // A new launch supersedes the previous session, so its exit evidence must go
   // at the moment the launch is registered, not whenever a scan next lands.
-  gamesSeenRunning.delete(gameKey)
-  syncLaunchingGame()
+  if (origin !== 'watcher') gamesSeenRunning.delete(gameKey)
+  // The registry holds one controller at a time (#716), so the origin of the
+  // one registered now is the origin until its unregister empties it.
+  syncLaunchingGame(origin)
   return controller
 }
 
