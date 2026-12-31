@@ -1578,6 +1578,42 @@ describe('each group ends with its own process (#987)', () => {
     }
   )
 
+  // The other way round: the game track's read fails first, so its session is
+  // back, or even armed again, when the launcher's slower read lets that close
+  // begin (CodeRabbit).
+  test.each([
+    ['is armed again', true],
+    ['is only remembered', false]
+  ])(
+    'a retry that %s when the launcher track closes everything is dropped',
+    async (_state, scannedBefore) => {
+      const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+      see(RACING)
+      await advance(MIN_SESSION_MS)
+      see(NOTHING)
+      readRunningProcessNamesMock
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          return NOTHING
+        })
+        .mockResolvedValueOnce(READ_FAILED)
+      await advance(AUTO_CLOSE_GRACE_MS)
+      if (scannedBefore) {
+        see(NOTHING)
+      }
+      expect(killLaunchedAppsMock).not.toHaveBeenCalled()
+      await advance(3000)
+      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+
+      for (let elapsed = 0; elapsed < AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
+        see(NOTHING)
+        await advance(2000)
+      }
+      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+      expect(killProfileAppsMock).not.toHaveBeenCalled()
+    }
+  )
+
   // Without another close the failed read is only a skipped one: the apps are
   // still running and the next window takes them.
   test('a failed final read is retried when nothing else closed the group', async () => {
