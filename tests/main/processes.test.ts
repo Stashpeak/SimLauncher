@@ -11332,6 +11332,41 @@ describe('killProfileApps for an automatic close (#987)', () => {
     expect(taskkillTargets().sort()).toEqual(['4001', '4002'])
   })
 
+  // A bare name gets this far when the file sits in the working directory. The
+  // only way to close one that SimLauncher did not start is `/IM`, which ends
+  // every process of that name, so it stays open, as Close Apps leaves it (#932,
+  // Codex on #1198).
+  test('it leaves an app that is set up by its bare name alone', async () => {
+    markExistingPath('Overlay.exe')
+    runAt('C:/Elsewhere/Overlay.exe', '4001')
+    runAt('C:/Tools/App2.exe', '4002')
+    const { killProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'Overlay.exe', customapp2: 'C:/Tools/App2.exe' }
+    })
+
+    const result = await killProfileApps('ac', killEntries('Overlay.exe', 'C:/Tools/App2.exe'), {
+      automatic: true
+    })
+
+    expect(taskkillTargets()).toEqual(['4002'])
+    expect(result).toMatchObject({ success: true, closedCount: 1, failedCount: 0 })
+  })
+
+  test('it closes a bare-name app that SimLauncher started, by its process id', async () => {
+    markExistingPath('Overlay.exe')
+    runAt('C:/Elsewhere/Overlay.exe', '4001')
+    const { killProfileApps, launchProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { customapp1: 'Overlay.exe' }
+    })
+    processNames.delete('overlay.exe')
+    await launchProfileApps(sender, 'ac', ['Overlay.exe'])
+    processNames.add('overlay.exe')
+
+    await killProfileApps('ac', killEntries('Overlay.exe'), { automatic: true })
+
+    expect(taskkillTargets()).toEqual(['1234'])
+  })
+
   // Garage 61 leaves an agent running under another name. Close Apps ends it by
   // that name, and the group it belongs to has to as well.
   test('it closes the background agent of an app in the group', async () => {

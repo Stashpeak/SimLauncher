@@ -1540,6 +1540,66 @@ describe('each group ends with its own process (#987)', () => {
     expect(killProfileAppsMock).not.toHaveBeenCalled()
   })
 
+  // A read fails by timing out after 10 seconds, and the launcher's close needs
+  // about one: by the time the failure is known, that close is over.
+  test.each([
+    ['fails', READ_FAILED],
+    ['succeeds', NOTHING]
+  ])(
+    'a final read that %s after the launcher track closed everything closes nothing more',
+    async (_outcome, result) => {
+      const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+      const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
+      killLaunchedAppsMock.mockImplementationOnce(async () => {
+        beginClose('ac')()
+        return { success: true, closedCount: 2, failures: [] }
+      })
+
+      see(RACING)
+      await advance(MIN_SESSION_MS)
+      see(NOTHING)
+      readRunningProcessNamesMock
+        .mockResolvedValueOnce(NOTHING)
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10_000))
+          return result
+        })
+      await advance(AUTO_CLOSE_GRACE_MS)
+      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+      for (let elapsed = 0; elapsed < 10_000 + AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
+        await advance(2000)
+        see(NOTHING)
+      }
+
+      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+      expect(killProfileAppsMock).not.toHaveBeenCalled()
+    }
+  )
+
+  // Without another close the failed read is only a skipped one: the apps are
+  // still running and the next window takes them.
+  test('a failed final read is retried when nothing else closed the group', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+    const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(CM_ONLY)
+    // Another game's close says nothing about this group, nor does one that was
+    // over before the final read began.
+    beginClose('ac')()
+    readRunningProcessNamesMock.mockImplementationOnce(async () => {
+      beginClose('acc')()
+      return READ_FAILED
+    })
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+    see(CM_ONLY)
+    await advance(AUTO_CLOSE_GRACE_MS)
+
+    expect(killProfileAppsMock).toHaveBeenCalledTimes(1)
+  })
+
   // Off and on again inside the window is still off: the close the user stopped
   // must not come back, on either track.
   test.each([
