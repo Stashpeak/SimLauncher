@@ -488,6 +488,18 @@ test('a launcher first seen beside the race still ends the wait when it closes d
   expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
 })
 
+// CodeRabbit on #1189: Content Manager is open before Launch and closes while the
+// with-Launch apps start, so no scan ever sees it.
+test('a launcher running before Launch ends the wait even when no scan saw it', async () => {
+  const { watcher } = await load()
+
+  watcher.armLaunchWatcher('ac', [CM_PROC])
+  await scan([])
+
+  expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+  expect(watcher.describeGameWatchers().lastDisarmReasons).toEqual({ ac: 'the launcher closed' })
+})
+
 test('a stub hand-off is not read as the launcher closing', async () => {
   configure({ gamePath: STUB, profile: acProfile({ trackedProcessPaths: ['game.exe'] }) })
   const { watcher, state } = await load()
@@ -541,6 +553,50 @@ test('Close Apps during a race does not restart the group on the next scan; a ne
   await scan([CM_PROC])
   await scan([CM_PROC, acs(11)])
   expect(launchProfileAppsMock).toHaveBeenCalledTimes(2)
+})
+
+// CodeRabbit on #1189: the closed race ends and the next one starts before the
+// scan that follows Close Apps. Only the closed race is suppressed.
+test('Close Apps does not swallow a race that replaced the closed one before the next scan', async () => {
+  const { watcher, signal } = await load()
+
+  watcher.armLaunchWatcher('ac', [CM_PROC])
+  await scan([CM_PROC, acs(10)])
+  signal.notifyCloseAppsRequested('ac')
+  await scan([CM_PROC, acs(11)])
+
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(2)
+  expect(watcher.isGameWatcherInSession('ac')).toBe(true)
+})
+
+test('a second process joining the closed race does not count as a new one', async () => {
+  const { watcher, signal } = await load()
+
+  watcher.armLaunchWatcher('ac', [CM_PROC])
+  await scan([CM_PROC, acs(10)])
+  signal.notifyCloseAppsRequested('ac')
+  await scan([CM_PROC, acs(10), acs(11)])
+  await scan([CM_PROC, acs(11)])
+
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
+  expect(phaseOf()?.phase).toBe('waiting')
+})
+
+// CodeRabbit on #1189: with no launcher in front of the game, nothing else would
+// ever end this watch, and a game started later on its own would start the apps.
+test('Close Apps during a race of a game started directly ends the watch', async () => {
+  configure({ gamePath: 'C:/Games/AC/acs.exe', profile: acProfile({ trackedProcessPaths: [] }) })
+  const { watcher, signal } = await load()
+
+  watcher.armLaunchWatcher('ac', [])
+  await scan([acs(10)])
+  signal.notifyCloseAppsRequested('ac')
+  await scan([acs(10)])
+  await scan([])
+
+  expect(watcher.isGameWatcherArmed('ac')).toBe(false)
+  await scan([acs(11)])
+  expect(launchProfileAppsMock).toHaveBeenCalledTimes(1)
 })
 
 test('Close Apps during the short launch does not restart the group either', async () => {

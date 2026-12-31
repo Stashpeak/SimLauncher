@@ -66,6 +66,20 @@ function joinWarnings(...warnings: (string | undefined)[]): string | undefined {
 }
 
 /**
+ * The launch's reply with the reason nothing will wait for the game. The
+ * renderer shows only `error` for a failed launch, so the reason joins it there
+ * (CodeRabbit on #1189). A launch error is often a system message without a
+ * full stop.
+ */
+function withoutWatcher(result: LaunchResult, reason: string): LaunchResult {
+  if (result.success) {
+    return { ...result, warning: joinWarnings(result.warning, reason) }
+  }
+  const error = result.error?.replace(/([^.!?])$/, '$1.')
+  return { ...result, error: joinWarnings(error, reason) }
+}
+
+/**
  * Starts the with-Launch group and arms the game watcher.
  *
  * The baseline is read before anything starts, so a game this launch starts
@@ -123,9 +137,7 @@ async function launchAndWatch(sender: WebContents, gameKey: string): Promise<Lau
           }
         : { success: false, error: watch.warning }
     }
-    return watch.armed
-      ? { ...result, waiting: true }
-      : { ...result, warning: joinWarnings(result.warning, watch.warning) }
+    return watch.armed ? { ...result, waiting: true } : withoutWatcher(result, watch.warning)
   } finally {
     unregisterActiveLaunch(gameKey, controller)
   }

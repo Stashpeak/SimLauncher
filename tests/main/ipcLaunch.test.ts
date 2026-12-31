@@ -2167,6 +2167,36 @@ describe('Launch with apps that wait for the game (#987)', () => {
     })
   })
 
+  // The renderer shows only `error` when a launch failed (CodeRabbit on #1189).
+  test('a failed launch says in its error why nothing will wait for the game', async () => {
+    const handlers = await loadLaunchHandlers()
+    withWaitingApps()
+    launchProfileApps.mockResolvedValue({
+      success: false,
+      error: 'Failed to launch SimHub.exe: spawn EACCES',
+      launchedCount: 1,
+      skippedCount: 0,
+      failedCount: 1
+    })
+    const warning = 'Turn on "Watch what\'s running" to start apps when the game is detected.'
+    armLaunchWatcher.mockReturnValue({ armed: false, reason: 'process tracking is off', warning })
+
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: `Failed to launch SimHub.exe: spawn EACCES. ${warning}`
+    })
+
+    readRunningProcessNames.mockResolvedValue({
+      processNames: new Set(),
+      processes: [],
+      succeeded: false
+    })
+    await expect(handlers['launch-profile'](event, 'iracing')).resolves.toMatchObject({
+      success: false,
+      error: `Failed to launch SimHub.exe: spawn EACCES. ${BASELINE_FAILED}`
+    })
+  })
+
   test('Close Apps during the baseline read leaves nothing waiting', async () => {
     const handlers = await loadLaunchHandlers()
     const { abortActiveLaunches } = await import('../../src/main/processes/state')

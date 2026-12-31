@@ -96,8 +96,8 @@ interface GameWatcher {
   closeAppsEpoch: number
   /**
    * Close Apps ran while the apps were starting or the race ran. The next scan
-   * takes the running game into the baseline, so the watcher waits for a new
-   * race rather than starting again what the user just closed.
+   * takes the running race into the baseline, so the watcher waits for a new
+   * one rather than starting again what the user just closed.
    */
   needsRebaseline: boolean
   /** Order of entering `queued`, so queued games start first in, first out. */
@@ -255,13 +255,16 @@ export function armLaunchWatcher(
   if (existing && existing.phase !== 'waiting') {
     return { armed: true }
   }
+  const { ownNames, launcherName } = resolved.inputs
   watchers.set(gameKey, {
     origin: 'launch',
     phase: 'waiting',
     inputs: resolved.inputs,
-    baselinePids: findNewInstances(baseline, resolved.inputs.ownNames, new Set()).livePids,
+    baselinePids: findNewInstances(baseline, ownNames, new Set()).livePids,
     sessionPids: new Set(),
-    launcherSeen: false,
+    // A launcher open before Launch counts as seen: it can close while the
+    // with-Launch apps start, before any scan (CodeRabbit on #1189).
+    launcherSeen: baseline.some((process) => process.name.toLowerCase() === launcherName),
     closeAppsEpoch: getCloseAppsEpoch(gameKey),
     needsRebaseline: false,
     queuedAt: 0
@@ -299,15 +302,15 @@ function rearm(
 }
 
 /**
- * The race is over. A launch-origin watch of a game started directly, with no
- * launcher in front of it, has nothing left to wait for: there is no next race
- * without the user starting the game again. Anything else waits for the next
- * race.
+ * The race is over, or Close Apps ended the watcher's part in it. A
+ * launch-origin watch of a game started directly, with no launcher in front of
+ * it, has nothing left to wait for: there is no next race without the user
+ * starting the game again. Anything else waits for the next race.
  */
-function endSession(gameKey: string, watcher: GameWatcher): void {
+function endSession(gameKey: string, watcher: GameWatcher, reason = 'the game exited'): void {
   watcher.sessionPids = new Set()
   if (watcher.origin === 'launch' && watcher.inputs.launcherName === undefined) {
-    disarmGameWatcher(gameKey, 'the game exited')
+    disarmGameWatcher(gameKey, reason)
     return
   }
   setPhase(gameKey, watcher, 'waiting')
@@ -386,10 +389,18 @@ function observeWatcher(
 
   if (watcher.needsRebaseline) {
     watcher.needsRebaseline = false
-    watcher.baselinePids = livePids
-    watcher.sessionPids = new Set()
     watcher.closeAppsEpoch = getCloseAppsEpoch(gameKey)
-    setPhase(gameKey, watcher, 'waiting')
+    const closedRaceGone =
+      watcher.sessionPids.size > 0 && ![...watcher.sessionPids].some((pid) => livePids.has(pid))
+    if (closedRaceGone && newPids.length > 0) {
+      // The closed race ended and the next one began before this scan. Close
+      // Apps was about the closed one (CodeRabbit on #1189).
+      watcher.sessionPids = new Set(newPids)
+      setPhase(gameKey, watcher, 'queued')
+    } else {
+      watcher.baselinePids = livePids
+      endSession(gameKey, watcher, 'Close Apps during a game started directly')
+    }
   } else if (watcher.phase === 'waiting') {
     if (newPids.length > 0) {
       watcher.sessionPids = new Set(newPids)
