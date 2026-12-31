@@ -31,6 +31,7 @@ let settleGameKey: string | null = null
 let switchingGameKeys: string[] = []
 const watchers = new Map<string, WatcherState>()
 let sendToRenderer: SendToRenderer | null = null
+const changeListeners = new Set<() => void>()
 
 /**
  * Wires the push. Called once at handler registration, with the window's
@@ -61,6 +62,19 @@ export function getMainLaunchState(): MainLaunchState {
 export function noteLaunchStateChanged(): void {
   revision += 1
   sendToRenderer?.(LAUNCH_STATE_CHANGED_CHANNEL, getMainLaunchState())
+  changeListeners.forEach((listener) => listener())
+}
+
+/**
+ * Follows every change from inside main, for the tray's Close Apps item (#883);
+ * returns the stop. A listener must not throw: it runs inside the registry write
+ * that made the change, so a throw would fail the launch being registered.
+ */
+export function onLaunchStateChanged(listener: () => void): () => void {
+  changeListeners.add(listener)
+  return () => {
+    changeListeners.delete(listener)
+  }
 }
 
 /**

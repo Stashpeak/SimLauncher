@@ -41,6 +41,7 @@ import {
   getProfileSwitchCommitRefusal,
   isLaunchActiveForGame,
   isProfileSwitchActive,
+  noteCompanionsChanged,
   publishRunningApps,
   releaseProfileSwitch
 } from '../processes'
@@ -620,6 +621,10 @@ export function registerConfigHandlers(): void {
     const changedKeys = Object.keys(safe)
     if (changedKeys.length > 0) {
       setStoreEntries(safe)
+      // A new path can point at an app that already runs, and no publish follows
+      // this save to say so (#883). Every Settings save carries the paths, so
+      // there is no telling here whether one changed.
+      noteCompanionsChanged()
       if (changedKeys.includes('showTrayIcon')) {
         applyTrayVisibility(store.get('showTrayIcon') !== false)
       }

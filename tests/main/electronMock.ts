@@ -133,6 +133,7 @@ export class Tray extends MockEventTarget {
 }
 
 export interface MockMenuItem {
+  id?: string
   label?: string
   type?: string
   enabled?: boolean
@@ -140,7 +141,10 @@ export interface MockMenuItem {
 }
 
 export const Menu = {
-  buildFromTemplate: vi.fn((template: MockMenuItem[]) => ({ template }))
+  buildFromTemplate: vi.fn((template: MockMenuItem[]) => ({
+    template,
+    getMenuItemById: (id: string) => template.find((item) => item.id === id) ?? null
+  }))
 }
 
 export const nativeImage = {

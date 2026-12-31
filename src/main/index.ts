@@ -6,10 +6,15 @@ import { installDebugStateHook } from './debugState'
 import { installMainProcessErrorLogging, writeMainErrorLog } from './errorLog'
 import { registerHandlers } from './ipc'
 import { migrateProfilesToNamedSets } from './migrator'
-import { initAutoClose, initGameWatcher } from './processes'
+import {
+  initAutoClose,
+  initCloseAppsAvailability,
+  initGameWatcher,
+  isCloseAppsAvailable
+} from './processes'
 import { registerContentSecurityPolicy } from './security'
 import { store } from './store'
-import { configureTray, createTray } from './tray'
+import { configureTray, createTray, refreshTrayCloseApps } from './tray'
 import {
   createWindow,
   getAppIconPath,
@@ -71,6 +76,9 @@ if (!gotTheLock) {
         getSender: () => getMainWindow()?.webContents ?? null,
         send: (channel, payload) => sendToRenderer(channel, payload)
       })
+      // Before the tray exists, and for as long as the app runs: the tray can be
+      // turned off and on again, and each new one asks for the answer itself.
+      initCloseAppsAvailability(refreshTrayCloseApps)
       // Only with `--inspect`; a normal start publishes nothing (#867).
       installDebugStateHook()
       configureTray({
@@ -88,7 +96,8 @@ if (!gotTheLock) {
         // its own errors, and Electron menu click handlers ignore the promise.
         closeApps: () => {
           void closeAppsFromTray()
-        }
+        },
+        isCloseAppsAvailable
       })
       if (store.get('showTrayIcon') !== false) {
         createTray()
