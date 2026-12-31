@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest'
 import {
   describeSwitchConfirmation,
   describeSwitchOutcome,
-  getToastDuration,
   joinNames
 } from '../../src/renderer/src/lib/profileSwitchMessages'
 import { switchPlan } from './switchPlanFixtures'
@@ -73,14 +72,5 @@ describe('describeSwitchOutcome', () => {
       'Switched to VR. SimHub and Crew Chief failed to start.',
       'error'
     ])
-  })
-})
-
-describe('getToastDuration', () => {
-  test('the usual time for a short toast, longer for a long one, never forever', () => {
-    expect(getToastDuration('Switched to VR', 'success')).toBe(3000)
-    expect(getToastDuration('Switched to VR', 'warn')).toBe(5000)
-    expect(getToastDuration('x'.repeat(100), 'success')).toBe(7000)
-    expect(getToastDuration('x'.repeat(1000), 'error')).toBe(15000)
   })
 })

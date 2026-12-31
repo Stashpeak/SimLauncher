@@ -11,7 +11,8 @@ import {
 } from 'react'
 import { useAppDirty } from '../../contexts/AppDirtyContext'
 import { GAMES, getUtilities } from '../../lib/config'
-import { getToastDuration, joinNames } from '../../lib/profileSwitchMessages'
+import { joinNames } from '../../lib/profileSwitchMessages'
+import { getToastDuration } from '../../lib/toastDuration'
 
 /**
  * The note a save leaves under the row it set up first (#1122): the first game

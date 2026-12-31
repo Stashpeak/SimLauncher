@@ -55,7 +55,7 @@ function Probe({ onReady }: { onReady: (api: ProbeApi) => void }) {
       success = false
     }
     if (!success) {
-      notify('Failed to save changes. Window not closed.', 'error', 4000)
+      notify('Failed to save changes. Window not closed.', 'error')
       return
     }
     await forceClose()
@@ -128,11 +128,7 @@ describe('handleCloseConfirmSave failure propagation (#404)', () => {
 
       expect(failingSave).toHaveBeenCalledTimes(1)
       expect(forceCloseMock).not.toHaveBeenCalled()
-      expect(notifyMock).toHaveBeenCalledWith(
-        'Failed to save changes. Window not closed.',
-        'error',
-        4000
-      )
+      expect(notifyMock).toHaveBeenCalledWith('Failed to save changes. Window not closed.', 'error')
       consoleSpy.mockRestore()
     } finally {
       harness.unmount()
@@ -157,11 +153,7 @@ describe('handleCloseConfirmSave failure propagation (#404)', () => {
 
       expect(throwingSave).toHaveBeenCalledTimes(1)
       expect(forceCloseMock).not.toHaveBeenCalled()
-      expect(notifyMock).toHaveBeenCalledWith(
-        'Failed to save changes. Window not closed.',
-        'error',
-        4000
-      )
+      expect(notifyMock).toHaveBeenCalledWith('Failed to save changes. Window not closed.', 'error')
       consoleSpy.mockRestore()
     } finally {
       harness.unmount()

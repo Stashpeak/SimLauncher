@@ -163,6 +163,8 @@ function AppContent() {
 
   // Surface non-React errors (async rejections, event-handler throws, errors
   // outside the render tree) as a toast — the ErrorBoundary only covers render.
+  // 6 s, a second over an error's usual time: it comes from background work,
+  // not from a control the user just used, so they may not be looking (#1163).
   useEffect(() => subscribeGlobalErrors((message) => notify(message, 'error', 6000)), [notify])
 
   // One-shot: if the persisted config was unreadable on boot and reset to
@@ -172,6 +174,8 @@ function AppContent() {
     let cancelled = false
     getStartupNotice()
       .then((notice: { type: 'success' | 'warn' | 'error'; message: string } | null) => {
+        // 8 s, more than any type's usual time: it is shown once, and nothing
+        // shows it again (#1163).
         if (!cancelled && notice) notify(notice.message, notice.type, 8000)
       })
       .catch((err: unknown) => {
@@ -342,7 +346,7 @@ function AppContent() {
     }
     if (!success) {
       // Do NOT force-close — leave dialog open so the user keeps their data.
-      notify('Failed to save changes. Window not closed.', 'error', 4000)
+      notify('Failed to save changes. Window not closed.', 'error')
       return
     }
     // Mirror handleConfirmSave: remount provider so cached settings-derived

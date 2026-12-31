@@ -7,6 +7,8 @@ body:
       value: |
         The directory lists sim-racing companion apps with fact-backed dev status, no pay-to-rank. Tell us about the app and we'll take a look.
 
+        Before you submit, read [what a listing needs](https://github.com/Stashpeak/SimLauncher/blob/main/.github/CONTRIBUTING.md#submitting-an-app-to-the-directory): three months of dated public releases, and a signed installer or a store listing for a closed-source Windows app that costs money or has a paid plan.
+
   - type: input
     id: name
     attributes:
