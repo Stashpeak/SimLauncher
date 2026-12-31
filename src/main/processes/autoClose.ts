@@ -288,6 +288,16 @@ async function runAutoClose(
     return
   }
 
+  // This close takes the whole profile down, so what a yielding track still had
+  // to do is done: a retry it armed after a failed read of its own would only
+  // reach apps the user has opened since (CodeRabbit on #1198).
+  if (!track.yieldsToOtherCloses) {
+    AUTO_CLOSE_TRACKS.filter((other) => other.yieldsToOtherCloses).forEach((other) => {
+      cancelPendingAutoClose(other, gameKey)
+      other.evidence.delete(gameKey)
+    })
+  }
+
   // Failures propagate to the scheduler's catch, which is the single place
   // auto-close reports a problem. Handling it twice would log it twice.
   await armed.close.run()

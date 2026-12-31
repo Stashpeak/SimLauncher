@@ -1512,15 +1512,23 @@ describe('each group ends with its own process (#987)', () => {
     expect(killProfileAppsMock).not.toHaveBeenCalled()
   })
 
-  // Both end together and only the second of the two final reads fails. The
-  // launcher's close takes the whole profile down, so there is nothing to retry,
-  // and a retry would end an app the user has opened again since (CodeRabbit).
-  test('a failed final read is not retried when the launcher track closes everything', async () => {
+  // Both end together, so both final reads are in flight at once. The launcher's
+  // comes back first and its close takes the whole profile down in about a
+  // second, while a read that fails can take ten: whether that close still runs
+  // or is over by then, there is nothing left for the game track, and a retry
+  // would end an app the user has opened again since (CodeRabbit).
+  test.each([
+    ['fails while the launcher track closes everything', READ_FAILED, 500],
+    ['fails after the launcher track closed everything', READ_FAILED, 10_000],
+    ['succeeds after the launcher track closed everything', NOTHING, 10_000]
+  ])('a final read that %s closes nothing more', async (_case, result, readMs) => {
     const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
     const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
+    const after = <T>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
     killLaunchedAppsMock.mockImplementationOnce(async () => {
       const endClose = beginClose('ac')
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await after(1000, undefined)
       endClose()
       return { success: true, closedCount: 2, failures: [] }
     })
@@ -1528,10 +1536,12 @@ describe('each group ends with its own process (#987)', () => {
     see(RACING)
     await advance(MIN_SESSION_MS)
     see(NOTHING)
-    readRunningProcessNamesMock.mockResolvedValueOnce(NOTHING).mockResolvedValueOnce(READ_FAILED)
+    readRunningProcessNamesMock
+      .mockImplementationOnce(() => after(100, NOTHING))
+      .mockImplementationOnce(() => after(readMs, result))
     await advance(AUTO_CLOSE_GRACE_MS)
     expect(readRunningProcessNamesMock).toHaveBeenCalledTimes(2)
-    for (let elapsed = 0; elapsed < AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
+    for (let elapsed = 0; elapsed < readMs + AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
       await advance(2000)
       see(NOTHING)
     }
@@ -1539,44 +1549,6 @@ describe('each group ends with its own process (#987)', () => {
     expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
     expect(killProfileAppsMock).not.toHaveBeenCalled()
   })
-
-  // A read fails by timing out after 10 seconds, and the launcher's close needs
-  // about one: by the time the failure is known, that close is over.
-  test.each([
-    ['fails', READ_FAILED],
-    ['succeeds', NOTHING]
-  ])(
-    'a final read that %s after the launcher track closed everything closes nothing more',
-    async (_outcome, result) => {
-      const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
-      const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
-      killLaunchedAppsMock.mockImplementationOnce(async () => {
-        const endClose = beginClose('ac')
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-        endClose()
-        return { success: true, closedCount: 2, failures: [] }
-      })
-
-      see(RACING)
-      await advance(MIN_SESSION_MS)
-      see(NOTHING)
-      readRunningProcessNamesMock
-        .mockResolvedValueOnce(NOTHING)
-        .mockImplementationOnce(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10_000))
-          return result
-        })
-      await advance(AUTO_CLOSE_GRACE_MS)
-      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
-      for (let elapsed = 0; elapsed < 10_000 + AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
-        await advance(2000)
-        see(NOTHING)
-      }
-
-      expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
-      expect(killProfileAppsMock).not.toHaveBeenCalled()
-    }
-  )
 
   // The other way round: the game track's read fails first, so its session is
   // back, or even armed again, when the launcher's slower read lets that close
