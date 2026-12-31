@@ -13,6 +13,7 @@ import {
   type ArmedSnapshot,
   type AutoCloseTrack
 } from './autoCloseTracks'
+import { watchCloses } from './closeAppsSignal'
 import { hasContestedExeName } from './gameIdentity'
 import { registerProcessScanObserver, type ProcessScanObserver } from './running'
 import { getLaunchGeneration, isLaunchActiveForGame, type GameSessionEvidence } from './state'
@@ -217,8 +218,10 @@ async function runAutoClose(
     return
   }
 
+  const hasOtherClose = watchCloses(gameKey)
   invalidateProcessNameCache()
   const { processNames, succeeded } = await readRunningProcessNames()
+  const isCovered = track.yieldsToOtherCloses && hasOtherClose()
   // After the read, so a name configured while it was in flight is looked for
   // too, and with any evidence a scan recorded during it, whose names a
   // restore below would otherwise overwrite (CodeRabbit on #1133). Also what
@@ -242,8 +245,10 @@ async function runAutoClose(
     // ...but only if nothing superseded this session while we were looking. A
     // launch registered during the read cleared the marker on purpose, and
     // putting it back would resurrect the previous session's evidence for a
-    // later scan to arm on (CodeRabbit on #826).
-    if (isSameArming(gameKey, armed)) {
+    // later scan to arm on (CodeRabbit on #826). Nor when another close has
+    // taken these apps down meanwhile: there is nothing left to retry
+    // (CodeRabbit on #1198).
+    if (isSameArming(gameKey, armed) && !isCovered) {
       track.evidence.set(gameKey, evidence)
     }
     return
@@ -278,6 +283,10 @@ async function runAutoClose(
   // returns before arming, so any launch running now must have registered after
   // arming and has already moved the generation. Keeping both would leave a
   // line that cannot decide anything.
+
+  if (isCovered) {
+    return
+  }
 
   // Failures propagate to the scheduler's catch, which is the single place
   // auto-close reports a problem. Handling it twice would log it twice.

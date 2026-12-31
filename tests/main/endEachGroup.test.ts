@@ -644,6 +644,25 @@ describe('graceful close (#987)', () => {
     const [forced] = killsOf(CREW_CHIEF, true)
     expect(forced.at - asked.at).toBeGreaterThanOrEqual(3 * SECOND)
   })
+
+  // The launcher closed two seconds after the race: its window ends while the
+  // race's close still waits for an app that ignores the request. That close
+  // knows nothing of the apps from before, so this one must not yield to it.
+  test('the launcher track runs even while the game track is still closing', async () => {
+    storeData.gracefulCloseEnabled = true
+    const { launch } = await boot()
+    await launchAndRace(launch)
+
+    endProcess(ACS)
+    await advance(2 * SECOND)
+    endProcess(CM)
+    await advance(PAST_THE_CLOSE)
+
+    const [forced] = killsOf(CREW_CHIEF, true)
+    const [asked] = killsOf(VR, false)
+    expect(asked.at).toBeLessThan(forced.at)
+    expect([isRunning(VR), isRunning(CREW_CHIEF)]).toEqual([false, false])
+  })
 })
 
 describe('an automatic close leaves what another live game has enabled (#878)', () => {

@@ -6,7 +6,6 @@ import {
 } from '../profiles'
 import { isValidExePath, normalizePathForComparison } from '../utils'
 
-import { isCloseRunning } from './closeAppsSignal'
 import { getArmedGameExeNames, getGameOwnProcessNames } from './gameIdentity'
 import { getProfileCompanionTargets, killLaunchedApps, killProfileApps } from './kill'
 import { gameProcessSeenRunning, gamesSeenRunning, type GameSessionEvidence } from './state'
@@ -37,6 +36,12 @@ export interface AutoCloseTrack {
   getExeNames(gameKey: string): ReadonlySet<string>
   /** What to close, resolved now; undefined when there is nothing to close. */
   planClose(gameKey: string): PlannedClose | undefined
+  /**
+   * Whether any other close of this game takes these apps down as well. This one
+   * then does nothing: it would race the other for the same processes, or come
+   * after it and end an app the user has opened again.
+   */
+  yieldsToOtherCloses: boolean
 }
 
 /** A close resolved when the session ended, to run when the grace is over. */
@@ -93,7 +98,8 @@ export const launcherTrack: AutoCloseTrack = {
       ),
       run: () => killLaunchedApps(gameKey, { companionTargets, automatic: true })
     }
-  }
+  },
+  yieldsToOtherCloses: false
 }
 
 export const gameTrack: AutoCloseTrack = {
@@ -123,7 +129,9 @@ export const gameTrack: AutoCloseTrack = {
       targets: entries.map((entry) => entry.path),
       run: () => closeGameRunningApps(gameKey, entries)
     }
-  }
+  },
+  // The launcher track's close, or Close Apps.
+  yieldsToOtherCloses: true
 }
 
 /** Launcher first: when both end together, its close covers the game track's. */
@@ -150,11 +158,6 @@ function getGameRunningEntriesToClose(gameKey: string): ProfileLaunchEntry[] {
 }
 
 async function closeGameRunningApps(gameKey: string, entries: ProfileLaunchEntry[]): Promise<void> {
-  // The launcher's own close, or Close Apps, is already taking this group down
-  // along with the rest. A second one would only race it for the same processes.
-  if (isCloseRunning(gameKey)) {
-    return
-  }
   const result = await killProfileApps(gameKey, entries, { automatic: true })
   // A refusal, which closed nothing: an app was pointed at another exe inside
   // the grace. Nobody is there to read a result, so the log is the only trace.

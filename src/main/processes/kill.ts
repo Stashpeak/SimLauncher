@@ -1151,19 +1151,30 @@ async function closeAppsAfterGame(
 
   entries.forEach(({ path: appPath }) => {
     const recorded = runningProcesses.get(normalizePathForComparison(appPath))
-    if (!isGameProcess({ isGame: recorded?.isGame === true, path: appPath })) {
+    const child = recorded?.gameKey === gameKey ? recorded.process : undefined
+    // A bare name closes only as the child we started. Without one, `/IM` would
+    // end every process of that name on the machine, so Close Apps leaves such an
+    // app alone too (#932, see `getProfileCompanionTargets`; Codex on #1198).
+    if (
+      (child || isPathScopedExe(appPath)) &&
+      !isGameProcess({ isGame: recorded?.isGame === true, path: appPath })
+    ) {
       targets.set(companionTargetPathKey(appPath), {
         processName: getExeName(appPath),
         appPath,
-        child: recorded?.gameKey === gameKey ? recorded.process : undefined,
+        child,
         gameKey
       })
     }
   })
-  const closedByPath = Array.from(targets.values(), (target) => target.processName)
+  // An agent that a slot points at is that slot's app: closed by its path above
+  // when the slot waits for the game, and left alone when it starts with Launch.
+  const appsWithASlot = [...targets.values(), ...getProfileCompanionTargets(gameKey).values()]
+    .filter((target) => isPathScopedExe(target.appPath))
+    .map((target) => target.processName)
   entries
     .flatMap((entry) => getUtilityAgents(entry.key, isConfiguredSecondary))
-    .filter((agent) => !closedByPath.includes(agent.processName))
+    .filter((agent) => !appsWithASlot.includes(agent.processName))
     .forEach((agent) =>
       targets.set(companionTargetNameKey(agent.processName), { ...agent, gameKey })
     )

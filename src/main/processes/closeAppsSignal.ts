@@ -23,6 +23,8 @@ let allGamesEpoch = 0
 // Closes in progress, by the game they close for; undefined is the tray's, for
 // every game. A set of marks rather than a count, so ending one twice is safe.
 const runningCloses = new Set<{ gameKey: string | undefined }>()
+// How many closes are over, under the same keys.
+const endedCloses = new Map<string | undefined, number>()
 
 /**
  * Records that Close Apps ran for `gameKey`, or for every game when it is
@@ -74,7 +76,9 @@ export function beginClose(gameKey: string | undefined): () => void {
   const mark = { gameKey }
   runningCloses.add(mark)
   return () => {
-    runningCloses.delete(mark)
+    if (runningCloses.delete(mark)) {
+      endedCloses.set(gameKey, (endedCloses.get(gameKey) ?? 0) + 1)
+    }
   }
 }
 
@@ -87,4 +91,15 @@ export function isCloseRunning(gameKey: string): boolean {
   return Array.from(runningCloses).some(
     (close) => close.gameKey === undefined || close.gameKey === gameKey
   )
+}
+
+/**
+ * Follows the closes of this game from now on. The returned check answers
+ * whether one has been running at any moment since, so a caller coming back from
+ * an await also learns of a close that is over by then.
+ */
+export function watchCloses(gameKey: string): () => boolean {
+  const countEnded = () => (endedCloses.get(gameKey) ?? 0) + (endedCloses.get(undefined) ?? 0)
+  const endedAtStart = countEnded()
+  return () => isCloseRunning(gameKey) || countEnded() !== endedAtStart
 }

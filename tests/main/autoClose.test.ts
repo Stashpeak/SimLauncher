@@ -1551,7 +1551,9 @@ describe('each group ends with its own process (#987)', () => {
       const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
       const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
       killLaunchedAppsMock.mockImplementationOnce(async () => {
-        beginClose('ac')()
+        const endClose = beginClose('ac')
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+        endClose()
         return { success: true, closedCount: 2, failures: [] }
       })
 
