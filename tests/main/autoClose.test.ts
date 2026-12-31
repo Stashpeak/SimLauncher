@@ -1512,6 +1512,34 @@ describe('each group ends with its own process (#987)', () => {
     expect(killProfileAppsMock).not.toHaveBeenCalled()
   })
 
+  // Both end together and only the second of the two final reads fails. The
+  // launcher's close takes the whole profile down, so there is nothing to retry,
+  // and a retry would end an app the user has opened again since (CodeRabbit).
+  test('a failed final read is not retried when the launcher track closes everything', async () => {
+    const { see, AUTO_CLOSE_GRACE_MS, MIN_SESSION_MS } = await load({})
+    const { beginClose } = await import('../../src/main/processes/closeAppsSignal')
+    killLaunchedAppsMock.mockImplementationOnce(async () => {
+      const endClose = beginClose('ac')
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      endClose()
+      return { success: true, closedCount: 2, failures: [] }
+    })
+
+    see(RACING)
+    await advance(MIN_SESSION_MS)
+    see(NOTHING)
+    readRunningProcessNamesMock.mockResolvedValueOnce(NOTHING).mockResolvedValueOnce(READ_FAILED)
+    await advance(AUTO_CLOSE_GRACE_MS)
+    expect(readRunningProcessNamesMock).toHaveBeenCalledTimes(2)
+    for (let elapsed = 0; elapsed < AUTO_CLOSE_GRACE_MS * 2; elapsed += 2000) {
+      await advance(2000)
+      see(NOTHING)
+    }
+
+    expect(killLaunchedAppsMock).toHaveBeenCalledTimes(1)
+    expect(killProfileAppsMock).not.toHaveBeenCalled()
+  })
+
   // Off and on again inside the window is still off: the close the user stopped
   // must not come back, on either track.
   test.each([

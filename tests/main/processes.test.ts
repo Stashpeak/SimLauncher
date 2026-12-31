@@ -11346,6 +11346,37 @@ describe('killProfileApps for an automatic close (#987)', () => {
     expect(taskkillTargets().sort()).toEqual(['4001', AGENT])
   })
 
+  // The agent has a slot of its own, one that starts with Launch, so it goes on
+  // with that group (CodeRabbit).
+  test('it leaves an agent that another slot of the profile points at', async () => {
+    runAt('C:/Tools/Garage61.exe', '4001')
+    runAt(`C:/Tools/${AGENT}`, '4002')
+    const { killProfileApps } = await loadProcessModulesWithStore({
+      appPaths: { garage61: 'C:/Tools/Garage61.exe', customapp2: `C:/Tools/${AGENT}` },
+      profiles: {
+        ac: {
+          activeProfileId: 'default',
+          profiles: [
+            {
+              id: 'default',
+              name: 'Default',
+              utilities: [
+                { id: 'garage61', enabled: true, startWhen: 'gameRunning' },
+                { id: 'customapp2', enabled: true }
+              ]
+            }
+          ]
+        }
+      }
+    })
+
+    await killProfileApps('ac', [{ key: 'garage61', path: 'C:/Tools/Garage61.exe' }], {
+      automatic: true
+    })
+
+    expect(taskkillTargets()).toEqual(['4001'])
+  })
+
   test('another live game holds that agent as well as the app (#878)', async () => {
     runAt('C:/Tools/Garage61.exe', '4001')
     runAt('C:/Tools/App2.exe', '4002')
