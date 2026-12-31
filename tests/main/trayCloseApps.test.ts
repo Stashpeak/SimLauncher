@@ -544,6 +544,42 @@ test('Close Apps cancels a tracked prompt, and that dims the item', async () => 
   expect(isEnabled()).toBe(false)
 })
 
+// A profile save and a config import cancel prompts without closing anything, and
+// the prompt may have been answered Yes a moment before.
+test('a prompt cancelled by something else leaves it enabled until a read has looked', async () => {
+  await bootIdle()
+  registerPrompt(6, 'ac')
+
+  app.state.cancelPendingElevatedHandoffs()
+  expect(isEnabled()).toBe(true)
+  expect(app.debugState.buildDebugState().closeApps).toMatchObject({
+    available: true,
+    companions: 'unknown',
+    trackedPromptPending: false
+  })
+  await scan()
+  expect(isEnabled()).toBe(false)
+})
+
+// Whose prompt it is comes from the store. The registration asks inside the
+// elevated launch, so an unreadable store may neither fail it nor dim the item.
+test('a prompt whose profile cannot be read enables it', async () => {
+  await bootIdle()
+  expect(isEnabled()).toBe(false)
+
+  Object.defineProperty(storeData, 'profiles', {
+    configurable: true,
+    enumerable: true,
+    get: () => {
+      throw new Error('store corrupted')
+    }
+  })
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  expect(() => registerPrompt(7, 'ac')).not.toThrow()
+  expect(isEnabled()).toBe(true)
+  expect(logged).toHaveBeenCalled()
+})
+
 test('a prompt of a fire-and-forget profile does not count until its tracking is on', async () => {
   await bootIdle({ ac: profile(['customapp1'], TRACKING_OFF) })
   registerPrompt(3, 'ac')

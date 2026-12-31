@@ -33,10 +33,11 @@ function formatCloseFailures(failures: KillFailure[]): string {
  * so making the tray a genuine one-click action matches the per-row button,
  * which has never confirmed either.
  *
- * The item is always enabled. There is no cached predicate kept fresh by a
- * periodic scan, which keeps the tray free of background polling and removes a
- * class of cache/state-sync bugs; when there was nothing to close we simply say
- * so afterwards.
+ * The item is dimmed while there is nothing for this to do (#883,
+ * `processes/closeAppsAvailability.ts`), from state main already has, so the
+ * tray still needs no background polling. That decides only whether the click is
+ * offered. Whenever main cannot be sure, the item stays enabled, so a click can
+ * still find nothing, and then we simply say so afterwards.
  *
  * Native dialogs rather than the renderer's, because the tray menu can be
  * triggered with the window hidden in the tray, where a React modal rendered

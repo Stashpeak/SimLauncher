@@ -1,6 +1,9 @@
-import { Menu, nativeImage, Tray } from 'electron'
+import { Menu, nativeImage, Tray, type MenuItem } from 'electron'
+
+const CLOSE_APPS_ITEM_ID = 'close-apps'
 
 let tray: Tray | null = null
+let closeAppsItem: MenuItem | null = null
 let trayOptions: CreateTrayOptions | null = null
 
 interface CreateTrayOptions {
@@ -8,11 +11,14 @@ interface CreateTrayOptions {
   showMainWindow: () => void
   quitApp: () => void
   // Close every running companion app across all profiles (the game is left
-  // alone). Always enabled: it decides at click time whether anything is
-  // running, showing an info dialog when not, so the tray needs no background
-  // polling to keep an enabled state fresh. Fired from the tray menu, so it may
-  // run with no visible window.
+  // alone). Still decides at click time what there is to close, showing an info
+  // dialog when it was nothing. Fired from the tray menu, so it may run with no
+  // visible window.
   closeApps: () => void
+  // Whether closeApps would do anything now; the item is dimmed when not (#883).
+  // Asked when a tray is created and on every `refreshTrayCloseApps`, never on a
+  // timer.
+  isCloseAppsAvailable: () => boolean
 }
 
 // Store the wiring once at startup so the tray can be (re)created later without
@@ -22,13 +28,34 @@ export function configureTray(options: CreateTrayOptions): void {
 }
 
 function buildContextMenu(options: CreateTrayOptions): Menu {
-  return Menu.buildFromTemplate([
+  const menu = Menu.buildFromTemplate([
     { label: 'Show SimLauncher', click: options.showMainWindow },
     { type: 'separator' },
-    { label: 'Close Apps', click: () => options.closeApps() },
+    {
+      id: CLOSE_APPS_ITEM_ID,
+      label: 'Close Apps',
+      enabled: options.isCloseAppsAvailable(),
+      click: () => options.closeApps()
+    },
     { type: 'separator' },
     { label: 'Quit', click: () => options.quitApp() }
   ])
+  closeAppsItem = menu.getMenuItemById(CLOSE_APPS_ITEM_ID)
+  return menu
+}
+
+/**
+ * Dims or enables Close Apps to match the current answer. Without a tray it does
+ * nothing: the next one asks when it is created.
+ *
+ * It sets the item of the attached menu rather than building a new menu, because
+ * on Windows the menu reads each item's `enabled` every time it opens. Only Linux
+ * needs `setContextMenu` called again, and SimLauncher ships for Windows only.
+ */
+export function refreshTrayCloseApps(): void {
+  if (closeAppsItem && trayOptions) {
+    closeAppsItem.enabled = trayOptions.isCloseAppsAvailable()
+  }
 }
 
 export function createTray(): void {
@@ -51,7 +78,13 @@ export function destroyTray(): void {
   if (tray) {
     tray.destroy()
     tray = null
+    closeAppsItem = null
   }
+}
+
+/** The tray and its Close Apps item as they stand, for the debug snapshot (#867). */
+export function describeTray() {
+  return { exists: tray !== null, closeAppsEnabled: closeAppsItem?.enabled ?? null }
 }
 
 // Create or destroy the tray to match the persisted preference.

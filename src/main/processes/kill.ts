@@ -23,6 +23,7 @@ import {
   unclosedProcesses,
   getUnclosedProcessKey
 } from './state'
+import { isHandoffProfileTracked } from './closeAppsAvailability'
 import { notifyCloseAppsRequested } from './closeAppsSignal'
 import {
   createLaunchedGameGuard,
@@ -154,21 +155,6 @@ function getStoredAppPathTargets() {
       )
       .map(normalizePathForComparison)
   )
-}
-
-/**
- * Whether the game a pending elevated handoff belongs to is currently managed
- * (#591). Answered from the store on every call, never cached on the handoff:
- * the prompt can outlive any number of tracking toggles in both directions.
- *
- * A handoff with no `gameKey` counts as tracked. It cannot be attributed to a
- * profile that opted out, and the safe default for Close Apps is to close.
- */
-function isHandoffProfileTracked(handoffGameKey?: string): boolean {
-  if (handoffGameKey === undefined) {
-    return true
-  }
-  return isProcessTrackingEnabled(getActiveStoredProfile(getStoredProfiles()[handoffGameKey]))
 }
 
 function hasProcessNameMismatchWarning(gameKey?: string) {
@@ -600,11 +586,11 @@ export function getProfileCompanionTargets(gameKey?: string): Map<string, Compan
     // (#591, desired behavior 2). Skipping the recording in spawn.ts is not
     // enough on its own: this function rebuilds targets from the stored profile
     // rather than from what was launched, so without this guard the tray's
-    // always-enabled Close Apps would still find and kill apps the user
-    // explicitly opted out of us touching. `getClosableLaunchedAppGameKeys`
-    // reads the same map, so this also stops the action being OFFERED for that
-    // profile. Gating here rather than storing the toggle's effect is what lets
-    // turning tracking back on restore the affordance with no relaunch (#591).
+    // Close Apps would still find and kill apps the user explicitly opted out
+    // of us touching. `getClosableLaunchedAppGameKeys` reads the same map, so
+    // this also stops the action being OFFERED for that profile. Gating here
+    // rather than storing the toggle's effect is what lets turning tracking back
+    // on restore the affordance with no relaunch (#591).
     if (!isProcessTrackingEnabled(profile)) {
       return
     }

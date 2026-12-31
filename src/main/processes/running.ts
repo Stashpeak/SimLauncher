@@ -21,6 +21,11 @@ import {
   pathsEqual
 } from '../utils'
 
+import {
+  noteCompanionsChanged,
+  setCompanionPollRunning,
+  trackCompanionRead
+} from './closeAppsAvailability'
 import { createRoleResolver, type RunningAppRole } from './gameIdentity'
 import { getClosableLaunchedAppGameKeys, pruneUnclosedProcesses } from './kill'
 import {
@@ -371,7 +376,17 @@ interface RunningAppsSnapshot {
 // rather than against a hand-built resolver: the #674 precision this relies on
 // lives in how `isPathRunning` is assembled below, so a test that supplied its
 // own would be asserting against a copy of the logic under test.
-export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot> {
+//
+// Every read goes through `trackCompanionRead`, which is how the tray's Close
+// Apps item learns whether there is anything to close (#883): the item asks for
+// no read of its own, and it has to know when one began, failed or threw.
+export function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot> {
+  return trackCompanionRead(readRunningAppsSnapshot)
+}
+
+async function readRunningAppsSnapshot(
+  reportClosable: (closable: boolean) => void
+): Promise<RunningAppsSnapshot> {
   // Captured by IDENTITY, before the first await below, so the #961 delete
   // further down can tell a pre-existing entry from one spawn.ts's exit
   // handler stores WHILE this tick is still in flight (Codex P1 on #961
@@ -733,7 +748,10 @@ export async function collectRunningAppsSnapshot(): Promise<RunningAppsSnapshot>
   // A failed read makes `isPathRunning` answer false for everything, so the
   // control blanks exactly as the strip does rather than freezing on a stale
   // yes: same conservative reading, and it recovers on the next good tick.
-  return { apps, closableGameKeys: getClosableLaunchedAppGameKeys(processNames, isPathRunning) }
+  const closableGameKeys = getClosableLaunchedAppGameKeys(processNames, isPathRunning)
+  // Not for the tray, though: "could not look" must not dim its Close Apps (#883).
+  if (tasklistReadSucceeded) reportClosable(closableGameKeys.size > 0)
+  return { apps, closableGameKeys }
 }
 
 export async function getRunningApps(): Promise<RunningApp[]> {
@@ -836,6 +854,7 @@ export function publishRunningApps(
   // settling process set is tracked live even if the window is hidden.
   if (reason !== 'scan') {
     noteRunningAppsActivity()
+    noteCompanionsChanged()
   }
   // Before the chain, not inside it: a `'config'` publish follows the profile
   // write synchronously, so reconciling here is what makes the tracking toggle
@@ -941,11 +960,13 @@ function startRunningAppsMonitor() {
   }
 
   runningAppsMonitorActive = true
+  setCompanionPollRunning(true)
   scheduleNextRunningAppsScan()
 }
 
 function stopRunningAppsMonitor() {
   runningAppsMonitorActive = false
+  setCompanionPollRunning(false)
   if (runningAppsScanTimer) {
     clearTimeout(runningAppsScanTimer)
     runningAppsScanTimer = undefined
